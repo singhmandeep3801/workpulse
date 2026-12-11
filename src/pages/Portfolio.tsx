@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { useState, type FormEvent, useEffect } from 'react'
+import { Link, useNavigate, useLocation } from 'react-router-dom'
 import {
   ArrowRight,
   ArrowRightCircle,
@@ -38,11 +38,16 @@ export default function Portfolio() {
   const { member, role } = useAuth()
   const { data } = useWorkspaceData()
   const navigate = useNavigate()
-  const [tab, setTab] = useState<'intake' | 'clients' | 'portfolios'>('intake')
+  const location = useLocation()
+  const [tab, setTab] = useState<'intake' | 'clients' | 'portfolios'>(location.pathname.startsWith('/intake') ? 'intake' : 'portfolios')
   const [statusFilter, setStatusFilter] = useState<string>('all')
 
   // New intake dialog
-  const [newIntakeOpen, setNewIntakeOpen] = useState(false)
+  const [newIntakeOpen, setNewIntakeOpen] = useState(() => new URLSearchParams(location.search).get('new') === '1')
+  useEffect(() => {
+    setTab(location.pathname.startsWith('/intake') ? 'intake' : 'portfolios')
+    if (new URLSearchParams(location.search).get('new') === '1') setNewIntakeOpen(true)
+  }, [location.pathname, location.search])
   const [intakeTitle, setIntakeTitle] = useState('')
   const [intakeSummary, setIntakeSummary] = useState('')
   const [intakeClientId, setIntakeClientId] = useState('')

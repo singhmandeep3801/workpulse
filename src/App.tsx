@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Toaster } from 'sonner'
 import { useAuth } from '@/context/AuthContext'
+import { ThemeProvider, useTheme } from '@/context/ThemeContext'
 import { hasPermission } from '@/lib/domain/permissions'
 import { AuthProvider } from '@/context/AuthContext'
 import ProtectedRoute from '@/components/ProtectedRoute'
@@ -41,6 +42,11 @@ function RoleHome() {
   return <Navigate to="/my-work" replace />
 }
 
+function ThemedToaster() {
+  const { resolved } = useTheme()
+  return <Toaster richColors position="bottom-right" theme={resolved} />
+}
+
 function PageFallback() {
   return <div className="p-6 text-xs text-muted-foreground">Loading workspace module…</div>
 }
@@ -48,6 +54,7 @@ function PageFallback() {
 export default function App() {
   return (
     <QueryClientProvider client={qc}>
+      <ThemeProvider>
       <AuthProvider>
         <BrowserRouter>
           <Suspense fallback={<PageFallback />}>
@@ -61,7 +68,7 @@ export default function App() {
               <Route element={<ProtectedRoute />}>
                 <Route element={<Layout />}>
                   <Route index element={<RoleHome />} />
-                  <Route element={<ProtectedRoute requiredPermission="nav.portfolio" />}><Route path="portfolio" element={<Portfolio />} /></Route>
+                  <Route element={<ProtectedRoute requiredPermission="nav.portfolio" />}><Route path="portfolio" element={<Portfolio />} /><Route path="intake" element={<Portfolio />} /></Route>
                   <Route element={<ProtectedRoute requiredPermission="nav.projects" />}><Route path="projects" element={<Projects />} /></Route>
                   <Route element={<ProtectedRoute requiredPermission="nav.projects" />}><Route path="projects/:projectId" element={<ProjectWorkspace />} /></Route>
                   <Route element={<ProtectedRoute requiredPermission="nav.capacity" />}><Route path="capacity" element={<CapacityPlanner />} /></Route>
@@ -81,8 +88,9 @@ export default function App() {
             </Routes>
           </Suspense>
         </BrowserRouter>
-        <Toaster richColors position="bottom-right" />
+        <ThemedToaster />
       </AuthProvider>
+      </ThemeProvider>
     </QueryClientProvider>
   )
 }

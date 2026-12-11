@@ -3,35 +3,99 @@
 @tailwind utilities;
 
 @layer base {
+  /* Light appearance: soft white/grey canvas, translucent white glass, dark slate type, restrained blue. */
   :root {
-    --background: 210 25% 98%;
-    --foreground: 222 47% 11%;
-    --muted: 214 28% 94%;
-    --muted-foreground: 215 18% 42%;
-    --border: 214 24% 87%;
-    --input: 214 24% 85%;
-    --primary: 224 76% 42%;
+    color-scheme: light;
+    --background: 220 33% 97%;
+    --foreground: 222 47% 12%;
+    --muted: 218 30% 94%;
+    --muted-foreground: 217 16% 42%;
+    --border: 218 26% 86%;
+    --input: 218 24% 84%;
+    --primary: 221 83% 50%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 214 28% 94%;
+    --secondary: 218 30% 94%;
     --secondary-foreground: 222 47% 14%;
-    --destructive: 0 72% 46%;
+    --destructive: 0 72% 48%;
     --destructive-foreground: 0 0% 100%;
-    --ring: 224 76% 48%;
+    --ring: 221 83% 53%;
     --card: 0 0% 100%;
-    --card-foreground: 222 47% 11%;
-    --accent: 214 32% 93%;
-    --accent-foreground: 222 47% 11%;
+    --card-foreground: 222 47% 12%;
+    --accent: 218 40% 93%;
+    --accent-foreground: 222 47% 12%;
     --popover: 0 0% 100%;
-    --popover-foreground: 222 47% 11%;
-    --radius: 0.5rem;
+    --popover-foreground: 222 47% 12%;
+    --success: 158 64% 36%;
+    --warning: 35 92% 44%;
+    --critical: 0 72% 50%;
+    --cyan: 189 85% 38%;
+    --violet: 258 60% 56%;
+    --radius: 0.75rem;
+
+    --glass-bg: 0 0% 100% / 0.72;
+    --glass-strong: 0 0% 100% / 0.9;
+    --glass-border: 218 30% 80% / 0.6;
+    --glass-highlight: 0 0% 100% / 0.9;
+    --glass-shadow: 0 1px 2px rgb(15 23 42 / 0.04), 0 8px 24px -12px rgb(15 23 42 / 0.12);
+    --glow: 0 0 0 transparent;
+    --canvas:
+      radial-gradient(1200px 600px at 10% -10%, hsl(221 90% 92% / 0.7), transparent 60%),
+      radial-gradient(900px 500px at 100% 0%, hsl(189 80% 92% / 0.5), transparent 55%),
+      hsl(220 33% 97%);
+  }
+
+  /* Dark appearance (default): near-black navy canvas, deep slate surfaces, electric blue + cyan accents. */
+  .dark {
+    color-scheme: dark;
+    --background: 224 47% 5%;
+    --foreground: 214 32% 94%;
+    --muted: 222 32% 13%;
+    --muted-foreground: 216 16% 62%;
+    --border: 220 26% 18%;
+    --input: 220 26% 20%;
+    --primary: 217 96% 60%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 222 30% 14%;
+    --secondary-foreground: 214 32% 92%;
+    --destructive: 0 78% 60%;
+    --destructive-foreground: 0 0% 100%;
+    --ring: 217 96% 62%;
+    --card: 223 38% 9%;
+    --card-foreground: 214 32% 94%;
+    --accent: 222 32% 16%;
+    --accent-foreground: 214 32% 96%;
+    --popover: 224 40% 9%;
+    --popover-foreground: 214 32% 94%;
+    --success: 158 64% 48%;
+    --warning: 38 92% 56%;
+    --critical: 0 84% 63%;
+    --cyan: 189 90% 52%;
+    --violet: 258 80% 72%;
+
+    --glass-bg: 222 40% 11% / 0.62;
+    --glass-strong: 223 40% 10% / 0.86;
+    --glass-border: 216 40% 60% / 0.12;
+    --glass-highlight: 210 60% 90% / 0.06;
+    --glass-shadow: 0 1px 0 hsl(210 60% 90% / 0.04) inset, 0 12px 32px -16px rgb(0 0 0 / 0.7);
+    --glow: 0 0 24px -6px hsl(217 96% 60% / 0.45);
+    --canvas:
+      radial-gradient(1100px 600px at 0% -10%, hsl(217 90% 30% / 0.28), transparent 60%),
+      radial-gradient(900px 600px at 100% 10%, hsl(189 90% 30% / 0.14), transparent 55%),
+      radial-gradient(800px 600px at 50% 120%, hsl(258 70% 30% / 0.12), transparent 60%),
+      hsl(224 47% 5%);
   }
 
   * {
     @apply border-border;
   }
 
+  html { background: hsl(var(--background)); }
+
   body {
-    @apply bg-background text-foreground;
+    @apply text-foreground;
+    background: var(--canvas);
+    background-attachment: fixed;
+    min-height: 100vh;
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
   }
@@ -39,6 +103,45 @@
   code, pre, .font-mono {
     font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
+
+  ::selection { background: hsl(var(--primary) / 0.3); }
+  .dark ::-webkit-scrollbar { width: 10px; height: 10px; }
+  .dark ::-webkit-scrollbar-thumb { background: hsl(220 26% 22%); border-radius: 8px; border: 2px solid transparent; background-clip: padding-box; }
+  .dark ::-webkit-scrollbar-track { background: transparent; }
+}
+
+@layer components {
+  /* Layered translucent panel: the base surface of the command centre. */
+  .glass {
+    background: hsl(var(--glass-bg));
+    border: 1px solid hsl(var(--glass-border));
+    box-shadow: var(--glass-shadow);
+    backdrop-filter: blur(16px) saturate(140%);
+    -webkit-backdrop-filter: blur(16px) saturate(140%);
+  }
+  .glass-strong {
+    background: hsl(var(--glass-strong));
+    border: 1px solid hsl(var(--glass-border));
+    box-shadow: var(--glass-shadow);
+    backdrop-filter: blur(22px) saturate(150%);
+    -webkit-backdrop-filter: blur(22px) saturate(150%);
+  }
+  .glass-hover { transition: border-color .2s, box-shadow .2s, transform .2s; }
+  .glass-hover:hover { border-color: hsl(var(--primary) / 0.45); box-shadow: var(--glass-shadow), var(--glow); }
+  .glow-primary { box-shadow: var(--glow); }
+  .text-gradient {
+    background: linear-gradient(90deg, hsl(var(--primary)), hsl(var(--cyan)));
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .kpi-label { @apply text-[10px] font-semibold uppercase tracking-[0.12em] text-muted-foreground; }
+  .grid-lines {
+    background-image: linear-gradient(hsl(var(--border) / 0.5) 1px, transparent 1px), linear-gradient(90deg, hsl(var(--border) / 0.5) 1px, transparent 1px);
+    background-size: 32px 32px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
 
 /* Color-independent stripe patterns for capacity overallocation & PTO indicators */
