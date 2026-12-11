@@ -10,7 +10,7 @@ import path from 'node:path'
 import { PGlite } from '@electric-sql/pglite'
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto'
 
-const MIGRATIONS = ['001_schema.sql', '002_workpulse_commercial_platform.sql', '003_security_hardening.sql', '004_realtime_sync.sql']
+const MIGRATIONS = ['001_schema.sql', '002_workpulse_commercial_platform.sql', '003_security_hardening.sql', '004_realtime_sync.sql', '005_finance_confidentiality.sql']
 
 const SUPABASE_EMULATION = `
   create role anon nologin;
@@ -274,11 +274,11 @@ test('DB-7. Intake conversion: approved only, exactly once, never by direct stat
 test('DB-8. Scenario publish: lead-only, applies only draft changes, keeps later live edits, rejects conflicts atomically', async () => {
   const mk = async (user: string, hours: number) =>
     (await as<{ id: string; version: number }>(U.pmA,
-      `insert into capacity_allocations (org_id, project_id, user_id, week_start, hours) values ($1, $2, $3, '2026-12-14', $4) returning *`,
+      `insert into capacity_allocations (org_id, project_id, user_id, week_start, hours) values ($1, $2, $3, '2026-12-14', $4) returning id, version`,
       [orgA, projectA, user, hours]))[0]
   const a1 = await mk(U.workerA, 20)
   const a2 = await mk(U.worker2A, 10)
-  const snapshot = await as<Record<string, unknown>>(U.pmA, `select * from capacity_allocations where org_id = $1 and id in ($2, $3)`, [orgA, a1.id, a2.id])
+  const snapshot = await as<Record<string, unknown>>(U.pmA, `select id, org_id, project_id, user_id, placeholder_role, week_start, hours, allocation_type, notes, version from capacity_allocations where org_id = $1 and id in ($2, $3)`, [orgA, a1.id, a2.id])
   const draft = snapshot.map((a) => (a.id === a1.id ? { ...a, user_id: U.worker2A } : a))
   const [scn] = await as<{ id: string }>(U.pmA,
     `insert into capacity_scenarios (org_id, name, allocations, base_allocations) values ($1, 'Rebalance', $2, $3) returning id`,
@@ -295,7 +295,7 @@ test('DB-8. Scenario publish: lead-only, applies only draft changes, keeps later
   assert.ok(live.some((a) => a.id === later.id), 'allocation created after the draft survives publish')
 
   // Conflict: the same allocation was edited live after the second draft was taken
-  const snap2 = await as<Record<string, unknown>>(U.pmA, `select * from capacity_allocations where id = $1`, [a2.id])
+  const snap2 = await as<Record<string, unknown>>(U.pmA, `select id, org_id, project_id, user_id, placeholder_role, week_start, hours, allocation_type, notes, version from capacity_allocations where id = $1`, [a2.id])
   const [scn2] = await as<{ id: string }>(U.pmA,
     `insert into capacity_scenarios (org_id, name, allocations, base_allocations) values ($1, 'Conflict', $2, $3) returning id`,
     [orgA, JSON.stringify([{ ...snap2[0], hours: 30 }]), JSON.stringify(snap2)])
@@ -330,4 +330,17 @@ test('DB-10. Workers cannot publish work items or take over others\' tasks; deac
 
   await as(U.ownerA, `select * from admin_update_member($1, p_active => false)`, [U.worker2A])
   assert.equal((await as(U.worker2A, `select 1 from projects`)).length, 0)
+})
+
+test('DB-11. Cost and bill rates are readable only by finance roles', async () => {
+  await admin(`update profiles set internal_cost_rate = 95, default_bill_rate = 180 where id = $1`, [U.workerA])
+  await rejects(as(U.pmA, `select internal_cost_rate from profiles`), /permission denied/)
+  await rejects(as(U.workerA, `select default_bill_rate from profiles where id = auth.uid()`), /permission denied/)
+  await rejects(as(U.pmA, `select cost_rate_override from capacity_allocations`), /permission denied/)
+  await rejects(as(U.pmA, `select finance_rates()`), /restricted to finance/)
+  assert.ok((await as(U.pmA, `select id, full_name, weekly_capacity_hours from profiles`)).length > 0, 'non-rate columns stay readable')
+  const [{ finance_rates: rates }] = await as<{ finance_rates: { members: { id: string; internal_cost_rate: number }[] } }>(U.financeA, `select finance_rates()`)
+  assert.equal(Number(rates.members.find((m) => m.id === U.workerA)?.internal_cost_rate), 95)
+  const [{ finance_rates: other }] = await as<{ finance_rates: { members: { id: string }[] } }>(U.ownerB, `select finance_rates()`)
+  assert.ok(!other.members.some((m) => m.id === U.workerA), 'rates never cross organizations')
 })

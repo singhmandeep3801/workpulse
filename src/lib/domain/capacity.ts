@@ -65,27 +65,34 @@ export function computePersonWeekSummary(
   weekStart: string,
   allocations: CapacityAllocation[],
   holidays: Holiday[],
-  timeOff: TimeOff[]
+  timeOff: TimeOff[],
+  workingDays?: number[]
 ): PersonWeekSummary {
-  const weekEnd = addDaysIso(weekStart, 4) // Mon-Fri working week
-  const weekDays = [0, 1, 2, 3, 4].map((offset) => addDaysIso(weekStart, offset))
-
-  const holidayHours = holidays
-    .filter((h) => h.org_id === member.org_id && h.date >= weekStart && h.date <= weekEnd)
-    .reduce((sum, h) => sum + h.hours, 0)
-
-  let timeOffHours = 0
-  for (const off of timeOff) {
-    if (off.user_id !== member.id || off.status !== 'approved') continue
-    for (const wd of weekDays) {
-      if (wd >= off.start_date && wd <= off.end_date) {
-        timeOffHours += off.hours_per_day
-      }
-    }
-  }
-
+  // Working days come from the organization settings (1 = Monday ... 7 = Sunday); default Monday to Friday.
+  const days = workingDays && workingDays.length > 0 ? workingDays : [1, 2, 3, 4, 5]
+  const weekDays = days.filter((d) => d >= 1 && d <= 7).map((d) => addDaysIso(weekStart, d - 1))
   const baseCapacityHours = member.weekly_capacity_hours
-  const availableHours = Math.max(0, baseCapacityHours - holidayHours - timeOffHours)
+  const dailyCapacity = weekDays.length > 0 ? baseCapacityHours / weekDays.length : 0
+
+  // Per day: a holiday removes its share of a standard 8h day, scaled to the person's daily capacity
+  // (so part-time staff lose proportionally); PTO removes its hours. Overlaps are not double-counted.
+  let holidayHours = 0
+  let timeOffHours = 0
+  for (const wd of weekDays) {
+    const hol = holidays
+      .filter((h) => h.org_id === member.org_id && h.date === wd)
+      .reduce((sum, h) => sum + Math.min(dailyCapacity, (h.hours / 8) * dailyCapacity), 0)
+    const holidayCut = Math.min(dailyCapacity, hol)
+    const pto = timeOff
+      .filter((off) => off.user_id === member.id && off.status === 'approved' && wd >= off.start_date && wd <= off.end_date)
+      .reduce((sum, off) => sum + off.hours_per_day, 0)
+    const ptoCut = Math.min(dailyCapacity - holidayCut, pto)
+    holidayHours += holidayCut
+    timeOffHours += ptoCut
+  }
+  holidayHours = Math.round(holidayHours * 100) / 100
+  timeOffHours = Math.round(timeOffHours * 100) / 100
+  const availableHours = Math.max(0, Math.round((baseCapacityHours - holidayHours - timeOffHours) * 100) / 100)
 
   const matching = allocations.filter((a) => a.user_id === member.id && a.week_start === weekStart)
   const hardBookedHours = matching.filter((a) => a.allocation_type === 'hard').reduce((s, a) => s + a.hours, 0)

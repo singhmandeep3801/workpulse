@@ -536,7 +536,7 @@ export default function Admin() {
               {[
                 { name: 'Persistence Engine', val: supabaseConfigStatus.mode.toUpperCase(), ok: true },
                 { name: 'Realtime Sync', val: supabaseConfigStatus.mode === 'supabase' ? 'Supabase' : 'BroadcastChannel', ok: true },
-                { name: 'Supabase Cloud', val: supabaseConfigStatus.configured ? 'Connected' : 'Not Configured', ok: supabaseConfigStatus.configured },
+                { name: 'Supabase Cloud', val: supabaseConfigStatus.configured ? (supabaseConfigStatus.mode === 'supabase' ? 'Configured · active backend' : 'Configured · local mode') : 'Not configured', ok: supabaseConfigStatus.configured },
                 { name: 'Outbound SMTP', val: supabaseConfigStatus.smtpConfigured ? 'Configured' : 'In-App Inbox Only', ok: supabaseConfigStatus.smtpConfigured },
                 { name: 'Accounting API', val: supabaseConfigStatus.accountingProvider === 'none' ? 'CSV Export Only' : supabaseConfigStatus.accountingProvider, ok: supabaseConfigStatus.accountingProvider !== 'none' },
               ].map((s) => (

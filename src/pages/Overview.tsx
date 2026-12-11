@@ -80,7 +80,7 @@ export default function Overview() {
 
   // Current week workload chart data per person
   const teamLoadChart = deliveryMembers.map((m) => {
-    const s = computePersonWeekSummary(m, thisMonday, data.allocations, data.holidays, data.time_off)
+    const s = computePersonWeekSummary(m, thisMonday, data.allocations, data.holidays, data.time_off, data.organization.settings.working_days)
     return {
       name: m.full_name.split(' ')[0],
       fullName: m.full_name,
@@ -94,7 +94,7 @@ export default function Overview() {
   const overallocations: { memberName: string; week: string; overHours: number; pct: number }[] = []
   for (const m of deliveryMembers) {
     for (const w of weeks) {
-      const s = computePersonWeekSummary(m, w, data.allocations, data.holidays, data.time_off)
+      const s = computePersonWeekSummary(m, w, data.allocations, data.holidays, data.time_off, data.organization.settings.working_days)
       if (s.overallocatedHours > 0) {
         overallocations.push({ memberName: m.full_name, week: w, overHours: s.overallocatedHours, pct: s.utilizationPct })
       }

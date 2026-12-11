@@ -265,7 +265,7 @@ export default function CapacityPlanner() {
         for (const p of deliveryMembers) {
           let pOver = false
           for (const wk of weeks.slice(0, 4)) {
-            const s = computePersonWeekSummary(p, wk, displayedAllocations, data.holidays, data.time_off)
+            const s = computePersonWeekSummary(p, wk, displayedAllocations, data.holidays, data.time_off, data.organization.settings.working_days)
             totalAvail += s.availableHours
             totalBooked += s.totalBookedHours
             totalOver += s.overallocatedHours
@@ -530,7 +530,7 @@ export default function CapacityPlanner() {
                     </tr>
                     {members.map((person) => {
                       const summaries = weeks.map((wk) =>
-                        computePersonWeekSummary(person, wk, displayedAllocations, data.holidays, data.time_off)
+                        computePersonWeekSummary(person, wk, displayedAllocations, data.holidays, data.time_off, data.organization.settings.working_days)
                       )
                       const hasConflict = summaries.some((s) => s.overallocatedHours > 0)
                       return (

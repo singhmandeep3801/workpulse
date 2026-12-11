@@ -584,7 +584,11 @@ export class WorkPulseEngine {
       work_items: filterWorkItemsForActor(actor, this.db.work_items, visibleProjectIds),
       risks_issues: isClientGuest ? [] : this.db.risks_issues.filter((r) => r.org_id === actor.org_id && visibleProjectIds.has(r.project_id)),
       status_updates: filterStatusUpdatesForActor(actor, this.db.status_updates, visibleProjectIds),
-      allocations: isClientGuest ? [] : this.db.allocations.filter((a) => a.org_id === actor.org_id),
+      allocations: isClientGuest
+        ? []
+        : this.db.allocations
+            .filter((a) => a.org_id === actor.org_id)
+            .map((a) => (canViewFinance ? a : { ...a, cost_rate_override: null, bill_rate_override: null })),
       scenarios: ['org_owner', 'admin', 'delivery_lead', 'project_manager', 'finance_reviewer'].includes(actor.role)
         ? this.db.scenarios.filter((s) => s.org_id === actor.org_id)
         : [],
@@ -1723,8 +1727,11 @@ export class WorkPulseEngine {
     if (!timer) throw new ValidationError('No active timer to stop.')
 
     const elapsed = Math.max(options?.minimumSecondsOverride ?? 0, computeActiveTimerSeconds(timer))
-    const finalSeconds = Math.max(60, elapsed) // minimum 1 minute billable granularity when saved cleanly (or exact elapsed >= 60s)
-    const entryDate = timer.started_at.slice(0, 10)
+    // Record the time actually tracked (rounded to the second); rounding rules for billing belong in finance, not in the timer.
+    const finalSeconds = Math.max(1, Math.round(elapsed))
+    // The working day the timer started on, in the user's local time zone (not UTC).
+    const started = new Date(timer.started_at)
+    const entryDate = `${started.getFullYear()}-${String(started.getMonth() + 1).padStart(2, '0')}-${String(started.getDate()).padStart(2, '0')}`
     const startMs = new Date(timer.started_at).getTime()
     const endIso = new Date(startMs + finalSeconds * 1000).toISOString()
 

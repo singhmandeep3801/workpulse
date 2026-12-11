@@ -126,9 +126,13 @@ export function computeProjectFinancials(params: {
   }
 
   // Recognized / projected revenue depends strictly on billing model
+  // Fixed fee: recognise revenue by percentage of completion (approved hours against the planned effort),
+  // never more than the fee, instead of booking the whole fee on day one.
+  const plannedEffort = Math.max(project.planned_hours || 0, estimatedHours, plannedAllocatedHours)
+  const completionPct = plannedEffort > 0 ? Math.min(1, approvedHours / plannedEffort) : 0
   const recognizedRevenue =
     project.billing_model === 'fixed_fee'
-      ? project.budget_amount
+      ? Math.round(project.budget_amount * completionPct * 100) / 100
       : project.billing_model === 'non_billable'
         ? 0
         : billableApprovedAmount

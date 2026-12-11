@@ -14,6 +14,7 @@ import { toast } from 'sonner'
 import type { RealtimeChannel, SupabaseClient } from '@supabase/supabase-js'
 import type { MemberProfile, WorkPulseDatabase } from '@/types'
 import { createEmptyDatabase, workpulseEngine } from './workpulseStore'
+import { hasPermission } from '../domain/permissions'
 
 type CollectionKey = Exclude<keyof WorkPulseDatabase, 'schema_version'>
 type Row = Record<string, unknown> & { id: string }
@@ -24,6 +25,8 @@ interface Mapping {
   key: CollectionKey
   table: string
   mode: WriteMode
+  /** Explicit column list where some columns are not readable by every role (see migration 005). */
+  columns?: string
   toRow?: (r: Row) => Row
   fromRow?: (r: Row) => Row
 }
@@ -39,7 +42,10 @@ export const MAPPINGS: Mapping[] = [
   { key: 'organizations', table: 'organizations', mode: 'update' },
   { key: 'workspaces', table: 'workspaces', mode: 'rw' },
   { key: 'teams', table: 'teams', mode: 'rw' },
-  { key: 'members', table: 'profiles', mode: 'self' },
+  {
+    key: 'members', table: 'profiles', mode: 'self',
+    columns: 'id,full_name,email,role,team_id,created_at,org_id,workspace_id,client_id,job_title,skills,weekly_capacity_hours,timezone,active,version',
+  },
   { key: 'clients', table: 'clients', mode: 'rw' },
   { key: 'invitations', table: 'invitations', mode: 'rw' },
   { key: 'holidays', table: 'holidays', mode: 'rw', toRow: rename('date', 'holiday_date'), fromRow: rename('holiday_date', 'date') },
@@ -55,7 +61,10 @@ export const MAPPINGS: Mapping[] = [
   { key: 'work_items', table: 'tasks', mode: 'rw', toRow: rename('assignee_id', 'owner_id'), fromRow: rename('owner_id', 'assignee_id') },
   { key: 'risks_issues', table: 'risks_issues', mode: 'rw' },
   { key: 'status_updates', table: 'project_status_updates', mode: 'rw' },
-  { key: 'allocations', table: 'capacity_allocations', mode: 'rw' },
+  {
+    key: 'allocations', table: 'capacity_allocations', mode: 'rw',
+    columns: 'id,org_id,project_id,user_id,placeholder_role,week_start,hours,allocation_type,notes,version',
+  },
   { key: 'scenarios', table: 'capacity_scenarios', mode: 'rw' },
   { key: 'timesheets', table: 'timesheets', mode: 'insert' },
   { key: 'time_entries', table: 'time_entries', mode: 'rw' },
@@ -163,16 +172,31 @@ class CloudSync {
     if (!sb || !this.userId) return null
     const results = await Promise.all(
       MAPPINGS.map(async (m) => {
-        const { data, error } = await sb.from(m.table).select('*').limit(20000)
+        const { data, error } = await sb.from(m.table).select(m.columns ?? '*').limit(20000)
         if (error) throw new Error(`Could not load ${m.table}: ${error.message}`)
-        return [m.table, (data ?? []) as Row[]] as const
+        return [m.table, (data ?? []) as unknown as Row[]] as const
       })
     )
     const db = buildDatabase(Object.fromEntries(results))
     const me = db.members.find((m) => m.id === this.userId && m.active && m.org_id)
+    await this.mergeFinanceRates(db, me ?? null)
     this.synced = structuredClone(db)
     workpulseEngine.loadExternalDatabase(db, me ? me.id : null, reason)
     return me ?? null
+  }
+
+  /** Rates are not selectable directly; finance roles receive them from finance_rates(), others see zero. */
+  private async mergeFinanceRates(db: WorkPulseDatabase, me: MemberProfile | null) {
+    for (const m of db.members) {
+      m.internal_cost_rate ??= 0
+      m.default_bill_rate ??= 0
+    }
+    if (!me || !hasPermission(me.role, 'finance.view')) return
+    const rates = await this.rpc<{ members: Row[]; allocations: Row[] }>('finance_rates', {})
+    const memberRates = new Map(rates.members.map((r) => [r.id, r]))
+    const allocRates = new Map(rates.allocations.map((r) => [r.id, r]))
+    for (const m of db.members) Object.assign(m, memberRates.get(m.id) ?? {})
+    for (const a of db.allocations) Object.assign(a, allocRates.get(a.id) ?? {})
   }
 
   async rpc<T = unknown>(fn: string, args: Record<string, unknown>): Promise<T> {

@@ -177,7 +177,9 @@ export function computeMilestoneReport(milestones: Milestone[], projects: Projec
 
 export function serializeToCsv(headers: string[], rows: (string | number | boolean | null | undefined)[][]): string {
   const escape = (val: string | number | boolean | null | undefined): string => {
-    const str = val === null || val === undefined ? '' : String(val)
+    let str = val === null || val === undefined ? '' : String(val)
+    // Neutralise spreadsheet formulas (CSV injection): text starting with = + - @ tab or CR is prefixed with '
+    if (typeof val === 'string' && /^[=+\-@\t\r]/.test(str)) str = `'${str}`
     if (/[",\n\r]/.test(str)) {
       return `"${str.replace(/"/g, '""')}"`
     }
