@@ -11,15 +11,9 @@
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
+    <script src="/theme-init.js"></script>
+    <meta name="color-scheme" content="dark light" />
   </head>
-  <script>
-    // Apply the saved theme before first paint (dark by default) to avoid a light flash.
-    try {
-      var p = localStorage.getItem('workpulse_theme') || 'dark';
-      var dark = p === 'dark' || (p === 'system' && !window.matchMedia('(prefers-color-scheme: light)').matches);
-      if (dark) document.documentElement.classList.add('dark');
-    } catch (e) { document.documentElement.classList.add('dark'); }
-  </script>
   <body class="antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>

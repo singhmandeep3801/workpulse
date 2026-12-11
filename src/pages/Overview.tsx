@@ -46,6 +46,7 @@ import { computeProjectFinancials } from '@/lib/domain/financials'
 import { formatCurrency } from '@/components/StatusPrimitives'
 import { EmptyNote, Gauge, MiniBar, PALETTE, PageHeader, Panel, StatusDot, useChartTheme } from '@/components/command/primitives'
 import { Skeleton } from '@/components/ui/skeleton'
+import { OnboardingChecklist } from '@/components/OnboardingChecklist'
 import { cn } from '@/lib/utils'
 
 type StageKey = 'intake' | 'projects' | 'capacity' | 'time' | 'finance' | 'client'
@@ -301,6 +302,8 @@ export default function Overview() {
           </>
         }
       />
+
+      <OnboardingChecklist data={data} member={member} />
 
       {/* Six-stage operational flow */}
       <Panel title="Operational flow" subtitle="Intake → Projects → Capacity → Time → Finance → Client. Select a stage to inspect it." bodyClassName="space-y-4">

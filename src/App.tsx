@@ -27,6 +27,10 @@ const ClientPortal = lazy(() => import('@/pages/ClientPortal'))
 const Admin = lazy(() => import('@/pages/Admin'))
 const Profile = lazy(() => import('@/pages/Profile'))
 const Privacy = lazy(() => import('@/pages/Privacy'))
+const Integrations = lazy(() => import('@/pages/Integrations'))
+const Automation = lazy(() => import('@/pages/Automation'))
+const Billing = lazy(() => import('@/pages/Billing'))
+const OrgSettings = lazy(() => import('@/pages/OrgSettings'))
 
 const qc = new QueryClient({
   defaultOptions: {
@@ -78,7 +82,13 @@ export default function App() {
                   <Route element={<ProtectedRoute requiredPermission="nav.reports" />}><Route path="reports" element={<Reports />} /></Route>
                   <Route path="inbox" element={<Inbox />} />
                   <Route element={<ProtectedRoute requiredPermission="nav.client_portal" />}><Route path="client-portal" element={<ClientPortal />} /></Route>
-                  <Route element={<ProtectedRoute requiredPermission="nav.admin" />}><Route path="admin" element={<Admin />} /></Route>
+                  <Route element={<ProtectedRoute requiredPermission="nav.admin" />}>
+                    <Route path="admin" element={<Admin />} />
+                    <Route path="integrations" element={<Integrations />} />
+                    <Route path="automation" element={<Automation />} />
+                    <Route path="billing" element={<Billing />} />
+                    <Route path="settings" element={<OrgSettings />} />
+                  </Route>
                   <Route path="profile" element={<Profile />} />
                   <Route path="privacy" element={<Privacy />} />
                 </Route>

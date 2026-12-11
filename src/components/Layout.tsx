@@ -49,6 +49,7 @@ import { workpulseEngine } from '@/lib/backend/workpulseStore'
 import { PageGuideBanner, PageGuideButton, PageGuideModal } from '@/components/PageGuide'
 import { WorkPulseLogo } from '@/components/BrandIcons'
 import { CommandPalette, type PaletteCommand } from '@/components/CommandPalette'
+import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { cn, formatDuration } from '@/lib/utils'
 import { isDemoMode } from '@/lib/demoMode'
 
@@ -536,7 +537,9 @@ export default function Layout() {
 
         <main className="flex-1 p-3 sm:p-5 lg:p-6">
           <PageGuideBanner onOpenGuide={() => setGuideOpen(true)} />
-          <Outlet />
+          <ErrorBoundary resetKey={location.pathname}>
+            <Outlet />
+          </ErrorBoundary>
         </main>
         <PageGuideModal open={guideOpen} onOpenChange={setGuideOpen} />
         <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} commands={commands} data={data} />
