@@ -1,8 +1,8 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 
-const envUrl = import.meta.env.VITE_SUPABASE_URL?.trim() || ''
-const envAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim() || ''
-const requestedMode = import.meta.env.VITE_WORKPULSE_MODE?.trim().toLowerCase() || ''
+const envUrl = import.meta.env?.VITE_SUPABASE_URL?.trim() || ''
+const envAnonKey = import.meta.env?.VITE_SUPABASE_ANON_KEY?.trim() || ''
+const requestedMode = import.meta.env?.VITE_WORKPULSE_MODE?.trim().toLowerCase() || ''
 
 export const isSupabaseConfigured = Boolean(envUrl && envAnonKey)
 export const activeBackendMode: 'supabase' | 'local' =
@@ -19,8 +19,8 @@ export const supabaseConfigStatus = {
   configured: isSupabaseConfigured,
   urlPreview: envUrl ? envUrl.replace(/^(https?:\/\/[^/]+).*$/, '$1') : null,
   realtimeEnabled: activeBackendMode === 'supabase',
-  smtpConfigured: import.meta.env.VITE_SMTP_STATUS === 'configured',
-  accountingProvider: import.meta.env.VITE_ACCOUNTING_PROVIDER || 'none',
+  smtpConfigured: import.meta.env?.VITE_SMTP_STATUS === 'configured',
+  accountingProvider: import.meta.env?.VITE_ACCOUNTING_PROVIDER || 'none',
 }
 
 let clientInstance: SupabaseClient | null = null

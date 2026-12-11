@@ -53,15 +53,30 @@ import {
 import { addDaysIso, getMondayOfWeek } from '../domain/capacity'
 import { assertTimeEntryEditable, assertValidTimesheetTransition, computeActiveTimerSeconds } from '../domain/timesheets'
 import { createSeedDatabase, hashLocalPassword } from './seedData'
+import { activeBackendMode } from '../supabase'
 
 const DB_STORAGE_KEY = 'workpulse_commercial_db_v2'
 const SESSION_STORAGE_KEY = 'workpulse_session_member_id_v2'
 const BROADCAST_CHANNEL = 'workpulse-realtime-sync-v2'
 
 function genId(prefix: string): string {
+  // UUIDs so that records created in the browser are valid primary keys in Supabase.
+  if (typeof globalThis.crypto?.randomUUID === 'function') return globalThis.crypto.randomUUID()
   const rand = Math.random().toString(36).slice(2, 10)
   return `${prefix}-${Date.now().toString(36)}-${rand}`
 }
+
+export function createEmptyDatabase(): WorkPulseDatabase {
+  return {
+    schema_version: 2, accounts: [], organizations: [], workspaces: [], teams: [], members: [], invitations: [],
+    holidays: [], time_off: [], clients: [], portfolios: [], templates: [], intake_requests: [], projects: [],
+    phases: [], milestones: [], work_items: [], risks_issues: [], status_updates: [], allocations: [], scenarios: [],
+    billable_codes: [], active_timers: [], time_entries: [], timesheets: [], rate_cards: [], notifications: [],
+    saved_views: [], audit_logs: [],
+  }
+}
+
+export type CommitHook = (reason: string) => void
 
 function nowIso(): string {
   return new Date().toISOString()
@@ -88,6 +103,7 @@ export class WorkPulseEngine {
   private listeners = new Set<SyncListener>()
   private channel: BroadcastChannel | null = null
   private simulateNextSaveFailure = false
+  private commitHook: CommitHook | null = null
 
   constructor(options?: { storage?: StorageLike; initialDb?: WorkPulseDatabase; enableBroadcast?: boolean }) {
     this.storage = options?.storage ?? (typeof window !== 'undefined' && window.localStorage ? window.localStorage : new MemoryStorage())
@@ -138,6 +154,7 @@ export class WorkPulseEngine {
 
   private persist(reason: string, broadcast = true): void {
     this.storage.setItem(DB_STORAGE_KEY, JSON.stringify(this.db))
+    this.commitHook?.(reason)
     this.emit(reason)
     if (broadcast && this.channel) {
       try {
@@ -151,6 +168,25 @@ export class WorkPulseEngine {
   private emit(reason: string): void {
     const evt = { reason, timestamp: Date.now() }
     this.listeners.forEach((fn) => fn(evt))
+  }
+
+  /** Cloud mode: called after every committed change so it can be written to Supabase. */
+  setCommitHook(hook: CommitHook | null): void {
+    this.commitHook = hook
+  }
+
+  /** Read-only deep copy of the current data (used by the cloud sync to diff changes). */
+  exportDatabase(): WorkPulseDatabase {
+    return structuredClone(this.db)
+  }
+
+  /** Cloud mode: replace local data with the authoritative copy loaded from Supabase. */
+  loadExternalDatabase(db: WorkPulseDatabase, sessionMemberId: string | null, reason = 'cloud_sync'): void {
+    this.db = db
+    this.storage.setItem(DB_STORAGE_KEY, JSON.stringify(db))
+    if (sessionMemberId) this.storage.setItem(SESSION_STORAGE_KEY, sessionMemberId)
+    else this.storage.removeItem(SESSION_STORAGE_KEY)
+    this.emit(reason)
   }
 
   subscribe(fn: SyncListener): () => void {
@@ -2038,4 +2074,9 @@ export class WorkPulseEngine {
   }
 }
 
-export const workpulseEngine = new WorkPulseEngine()
+// With Supabase configured, tenant data lives only in memory (loaded from and written to the database);
+// localStorage is used only by the local demo engine.
+export const workpulseEngine =
+  activeBackendMode === 'supabase'
+    ? new WorkPulseEngine({ storage: new MemoryStorage(), initialDb: createEmptyDatabase(), enableBroadcast: false })
+    : new WorkPulseEngine()

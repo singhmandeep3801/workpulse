@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { KeyRound } from 'lucide-react'
 import { toast } from 'sonner'
 import { workpulseEngine } from '@/lib/backend/workpulseStore'
+import { activeBackendMode, getSupabaseClient } from '@/lib/supabase'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -12,9 +13,16 @@ export default function ForgotPassword() {
   const [email, setEmail] = useState('')
   const [statusMessage, setStatusMessage] = useState('')
 
-  const handleSubmit = (e: FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     try {
+      const sb = getSupabaseClient()
+      if (activeBackendMode === 'supabase' && sb) {
+        const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: `${window.location.origin}/profile` })
+        if (error) throw new Error(error.message)
+        setStatusMessage('If an account exists for that address, a reset link is on its way.')
+        return
+      }
       const res = workpulseEngine.requestPasswordRecovery(email)
       setStatusMessage(res.message)
       toast.info('Recovery checked.')

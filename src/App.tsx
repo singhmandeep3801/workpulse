@@ -2,6 +2,8 @@ import { lazy, Suspense } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Toaster } from 'sonner'
+import { useAuth } from '@/context/AuthContext'
+import { hasPermission } from '@/lib/domain/permissions'
 import { AuthProvider } from '@/context/AuthContext'
 import ProtectedRoute from '@/components/ProtectedRoute'
 import Layout from '@/components/Layout'
@@ -31,6 +33,14 @@ const qc = new QueryClient({
   },
 })
 
+/** Each role lands on the first area it may use; client guests never see the internal overview. */
+function RoleHome() {
+  const { role } = useAuth()
+  if (hasPermission(role, 'nav.overview')) return <Overview />
+  if (hasPermission(role, 'nav.client_portal')) return <Navigate to="/client-portal" replace />
+  return <Navigate to="/my-work" replace />
+}
+
 function PageFallback() {
   return <div className="p-6 text-xs text-muted-foreground">Loading workspace module…</div>
 }
@@ -50,18 +60,18 @@ export default function App() {
 
               <Route element={<ProtectedRoute />}>
                 <Route element={<Layout />}>
-                  <Route index element={<Overview />} />
-                  <Route path="portfolio" element={<Portfolio />} />
-                  <Route path="projects" element={<Projects />} />
-                  <Route path="projects/:projectId" element={<ProjectWorkspace />} />
-                  <Route path="capacity" element={<CapacityPlanner />} />
-                  <Route path="my-work" element={<MyWork />} />
-                  <Route path="timesheets" element={<Timesheets />} />
-                  <Route path="finance" element={<Finance />} />
-                  <Route path="reports" element={<Reports />} />
+                  <Route index element={<RoleHome />} />
+                  <Route element={<ProtectedRoute requiredPermission="nav.portfolio" />}><Route path="portfolio" element={<Portfolio />} /></Route>
+                  <Route element={<ProtectedRoute requiredPermission="nav.projects" />}><Route path="projects" element={<Projects />} /></Route>
+                  <Route element={<ProtectedRoute requiredPermission="nav.projects" />}><Route path="projects/:projectId" element={<ProjectWorkspace />} /></Route>
+                  <Route element={<ProtectedRoute requiredPermission="nav.capacity" />}><Route path="capacity" element={<CapacityPlanner />} /></Route>
+                  <Route element={<ProtectedRoute requiredPermission="nav.my_work" />}><Route path="my-work" element={<MyWork />} /></Route>
+                  <Route element={<ProtectedRoute requiredPermission="nav.timesheets" />}><Route path="timesheets" element={<Timesheets />} /></Route>
+                  <Route element={<ProtectedRoute requiredPermission="nav.finance" />}><Route path="finance" element={<Finance />} /></Route>
+                  <Route element={<ProtectedRoute requiredPermission="nav.reports" />}><Route path="reports" element={<Reports />} /></Route>
                   <Route path="inbox" element={<Inbox />} />
-                  <Route path="client-portal" element={<ClientPortal />} />
-                  <Route path="admin" element={<Admin />} />
+                  <Route element={<ProtectedRoute requiredPermission="nav.client_portal" />}><Route path="client-portal" element={<ClientPortal />} /></Route>
+                  <Route element={<ProtectedRoute requiredPermission="nav.admin" />}><Route path="admin" element={<Admin />} /></Route>
                   <Route path="profile" element={<Profile />} />
                   <Route path="privacy" element={<Privacy />} />
                 </Route>

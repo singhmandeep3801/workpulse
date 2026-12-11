@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 import { workpulseEngine } from '@/lib/backend/workpulseStore'
 import { activeBackendMode, getSupabaseClient } from '@/lib/supabase'
 import { isDemoMode } from '@/lib/demoMode'
+import { cloudSync } from '@/lib/backend/cloudSync'
 import type { MemberProfile, Organization, OrgRole, SessionContext } from '@/types'
 
 interface AuthContextValue {
@@ -13,7 +14,7 @@ interface AuthContextValue {
   backendMode: 'local' | 'supabase'
   login: (email: string, password: string) => Promise<SessionContext>
   signupWorkspaceOwner: (input: { full_name: string; email: string; password: string; org_name: string; workspace_name?: string }) => Promise<SessionContext>
-  acceptInvitation: (token: string, input: { full_name: string; password: string; job_title?: string }) => Promise<SessionContext>
+  acceptInvitation: (token: string, input: { full_name: string; password: string; job_title?: string; email?: string }) => Promise<SessionContext>
   switchPersona: (memberId: string) => void
   signOut: () => Promise<void>
   refreshSession: () => void
@@ -43,10 +44,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (sb) {
           const { data } = await sb.auth.getSession()
           if (data.session?.user) {
-            // Hydrate session if Supabase profile exists, else fall back cleanly
-            const persisted = workpulseEngine.getPersistedSession()
-            setSession(persisted)
+            try {
+              await cloudSync.start(sb, data.session.user.id)
+            } catch {
+              // leave signed out; the login page shows connection errors
+            }
+            setSession(workpulseEngine.getPersistedSession())
           }
+          sb.auth.onAuthStateChange((event) => {
+            if (event === 'SIGNED_OUT') {
+              cloudSync.stop()
+              setSession(null)
+            }
+          })
         }
       } else {
         const persisted = workpulseEngine.getPersistedSession()
@@ -67,8 +77,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (activeBackendMode === 'supabase') {
       const sb = getSupabaseClient()
       if (sb) {
-        const { error } = await sb.auth.signInWithPassword({ email, password })
+        const { data, error } = await sb.auth.signInWithPassword({ email, password })
         if (error) throw new Error(error.message)
+        const member = await cloudSync.start(sb, data.user.id)
+        const ctx = member ? workpulseEngine.getSessionByMemberId(member.id) : null
+        if (!ctx) {
+          await sb.auth.signOut()
+          throw new Error('Your account is not linked to an active organization. Accept an invitation or ask an admin to restore access.')
+        }
+        setSession(ctx)
+        return ctx
       }
     }
     const ctx = workpulseEngine.login(email, password)
@@ -80,12 +98,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (activeBackendMode === 'supabase') {
       const sb = getSupabaseClient()
       if (sb) {
-        const { error } = await sb.auth.signUp({
+        const { data, error } = await sb.auth.signUp({
           email: input.email,
           password: input.password,
           options: { data: { full_name: input.full_name, org_name: input.org_name } },
         })
         if (error) throw new Error(error.message)
+        if (!data.session || !data.user) {
+          throw new Error('Check your email to confirm your address, then sign in to open your new workspace.')
+        }
+        // The database trigger creates the organization, workspace and owner profile.
+        const member = await cloudSync.start(sb, data.user.id)
+        const ctx = member ? workpulseEngine.getSessionByMemberId(member.id) : null
+        if (!ctx) throw new Error('Your workspace is still being created. Please sign in again in a moment.')
+        setSession(ctx)
+        return ctx
       }
     }
     const ctx = workpulseEngine.signupWorkspaceOwner(input)
@@ -93,7 +120,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return ctx
   }, [])
 
-  const acceptInvitation = useCallback(async (token: string, input: { full_name: string; password: string; job_title?: string }) => {
+  const acceptInvitation = useCallback(async (token: string, input: { full_name: string; password: string; job_title?: string; email?: string }) => {
+    if (activeBackendMode === 'supabase') {
+      const sb = getSupabaseClient()
+      if (!sb) throw new Error('Supabase is not configured.')
+      let { data: current } = await sb.auth.getSession()
+      if (!current.session) {
+        if (!input.email) throw new Error('Enter the email address the invitation was sent to.')
+        const { data, error } = await sb.auth.signUp({
+          email: input.email,
+          password: input.password,
+          options: { data: { full_name: input.full_name, invite_token: token } },
+        })
+        if (error) throw new Error(error.message)
+        if (!data.session) throw new Error('Check your email to confirm your address, then open this invitation again while signed in.')
+        current = { session: data.session }
+      }
+      const { error: rpcError } = await sb.rpc('accept_invitation', { p_token: token })
+      if (rpcError) throw new Error(rpcError.message)
+      const member = await cloudSync.start(sb, current.session!.user.id)
+      const ctx = member ? workpulseEngine.getSessionByMemberId(member.id) : null
+      if (!ctx) throw new Error('Invitation accepted, but your profile could not be loaded. Please sign in.')
+      setSession(ctx)
+      return ctx
+    }
     const ctx = workpulseEngine.acceptInvitation(token, input)
     setSession(ctx)
     return ctx
@@ -109,6 +159,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (activeBackendMode === 'supabase') {
       const sb = getSupabaseClient()
       if (sb) await sb.auth.signOut()
+      await cloudSync.stop()
     }
     workpulseEngine.logout()
     setSession(null)
