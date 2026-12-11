@@ -948,5 +948,33 @@ export function createSeedDatabase(anchorDate: Date = new Date()): WorkPulseData
       { id: 'aud-3', org_id: ORG_NS, actor_id: U_MAYA, actor_name: 'Maya Chen', action: 'status_update.published_client', entity_type: 'project', entity_id: P_HELION, details: 'Published weekly status update to Helion Energy Client Portal', created_at: isoAt(addDaysIso(thisMonday, 1), '18:00:00.000Z') },
       { id: 'aud-mr-1', org_id: ORG_MR, actor_id: U_DIANA, actor_name: 'Diana Sterling', action: 'workspace.created', entity_type: 'workspace', entity_id: WS_MR, details: 'Initialized Meridian Advisory workspace', created_at: isoAt(prev2Monday) },
     ],
+    integrations: [],
+    automation_rules: [
+      {
+        id: 'auto-ts-submitted', org_id: ORG_NS, name: 'Tell reviewers when a timesheet is submitted', trigger: 'timesheet_submitted',
+        conditions: [], actions: [{ type: 'notify_role', target: 'delivery_lead', message: '{{actor}} submitted a timesheet for {{subject}}.' }],
+        enabled: true, run_count: 0, last_run_at: null, created_by: U_PRIYA, created_at: isoAt(prev2Monday), version: 1,
+      },
+      {
+        id: 'auto-task-blocked', org_id: ORG_NS, name: 'Escalate blocked tasks to the project manager', trigger: 'task_blocked',
+        conditions: [], actions: [{ type: 'notify_project_manager', target: '', message: '"{{subject}}" was marked blocked by {{actor}}.' }],
+        enabled: true, run_count: 0, last_run_at: null, created_by: U_PRIYA, created_at: isoAt(prev2Monday), version: 1,
+      },
+    ],
+    automation_runs: [],
+    documents: [],
+    subscriptions: [
+      {
+        id: 'sub-northstar', org_id: ORG_NS, plan: 'growth', status: 'active', billing_interval: 'year', seats: 15,
+        trial_ends_at: null, current_period_end: addDaysIso(thisMonday, 200), provider: 'none', provider_customer_id: null, provider_mode: null,
+        created_at: isoAt(prev2Monday), version: 1,
+      },
+      {
+        id: 'sub-meridian', org_id: ORG_MR, plan: 'starter', status: 'trialing', billing_interval: 'month', seats: 3,
+        trial_ends_at: addDaysIso(thisMonday, 12), current_period_end: null, provider: 'none', provider_customer_id: null, provider_mode: null,
+        created_at: isoAt(prev2Monday), version: 1,
+      },
+    ],
+    client_events: [],
   }
 }

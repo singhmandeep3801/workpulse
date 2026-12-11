@@ -10,7 +10,8 @@ import path from 'node:path'
 import { PGlite } from '@electric-sql/pglite'
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto'
 
-const MIGRATIONS = ['001_schema.sql', '002_workpulse_commercial_platform.sql', '003_security_hardening.sql', '004_realtime_sync.sql', '005_finance_confidentiality.sql']
+const MIGRATIONS = ['001_schema.sql', '002_workpulse_commercial_platform.sql', '003_security_hardening.sql', '004_realtime_sync.sql', '005_finance_confidentiality.sql',
+  '006_integrations_automation_documents.sql', '007_commercial_saas.sql']
 
 const SUPABASE_EMULATION = `
   create role anon nologin;
@@ -343,4 +344,66 @@ test('DB-11. Cost and bill rates are readable only by finance roles', async () =
   assert.equal(Number(rates.members.find((m) => m.id === U.workerA)?.internal_cost_rate), 95)
   const [{ finance_rates: other }] = await as<{ finance_rates: { members: { id: string }[] } }>(U.ownerB, `select finance_rates()`)
   assert.ok(!other.members.some((m) => m.id === U.workerA), 'rates never cross organizations')
+})
+
+test('DB-12. Integrations, automation and documents stay inside the organization and role', async () => {
+  // Clients may configure an integration but never mark it connected (only the OAuth Edge Function can)
+  await rejects(
+    as(U.adminA, `insert into integration_connections (org_id, provider, status) values ($1, 'slack', 'connected')`, [orgA]),
+    /row-level security/
+  )
+  const [conn] = await as<{ id: string }>(U.adminA, `insert into integration_connections (org_id, provider, settings) values ($1, 'webhook', '{"url":"https://hooks.example.com/x"}') returning id`, [orgA])
+  await rejects(as(U.adminA, `update integration_connections set status = 'connected' where id = $1`, [conn.id]), /row-level security/)
+  assert.equal((await as(U.workerA, `select 1 from integration_connections`)).length, 0, 'workers cannot see integrations')
+  assert.equal((await as(U.ownerB, `select 1 from integration_connections`)).length, 0, 'other orgs cannot see integrations')
+  await rejects(as(U.workerA, `select 1 from integration_secrets`), /permission denied/)
+  await rejects(as(U.adminA, `select 1 from integration_secrets`), /permission denied/)
+  await rejects(as(U.pmA, `insert into automation_rules (org_id, name, trigger) values ($1, 'x', 'task_blocked')`, [orgA]), /row-level security/)
+
+  // Documents: internal members see everything in their org; client guests only client-visible files of their projects
+  await as(U.pmA, `insert into project_documents (org_id, project_id, name, storage_path) values ($1, $2, 'internal.pdf', $3)`, [orgA, projectA, `${orgA}/p/internal.pdf`])
+  await as(U.pmA, `insert into project_documents (org_id, project_id, name, storage_path, client_visible) values ($1, $2, 'sow.pdf', $3, true)`, [orgA, projectA, `${orgA}/p/sow.pdf`])
+  await rejects(as(U.pmA, `insert into project_documents (org_id, project_id, name, storage_path) values ($1, $2, 'x.pdf', 'other-org/x.pdf')`, [orgA, projectA]), /row-level security/)
+  assert.deepEqual((await as<{ name: string }>(U.guestA, `select name from project_documents`)).map((d) => d.name), ['sow.pdf'])
+  assert.equal((await as(U.ownerB, `select 1 from project_documents`)).length, 0)
+  await rejects(as(U.guestA, `insert into project_documents (org_id, project_id, name, storage_path) values ($1, $2, 'g.pdf', $3)`, [orgA, projectA, `${orgA}/g.pdf`]), /row-level security/)
+
+  // Notifications to other members go through notify_member, and only within the organization
+  await as(U.workerA, `select notify_member($1, 'mention', 'Ping', 'Hello', '/inbox')`, [U.pmA])
+  assert.equal((await as(U.pmA, `select 1 from notifications where title = 'Ping'`)).length, 1)
+  await rejects(as(U.workerA, `select notify_member($1, 'mention', 'x', 'y', '/')`, [U.ownerB]), /Recipient not found/)
+  await rejects(as(U.guestA, `select notify_member($1, 'mention', 'x', 'y', '/')`, [U.pmA]), /Only organization members/)
+  await rejects(as(U.workerA, `insert into notifications (org_id, recipient_id, category, title, body, link_to) values ($1, $2, 'mention', 'x', 'y', '/')`, [orgA, U.pmA]), /row-level security/)
+})
+
+test('DB-13. Subscriptions are read-only to users and plan entitlements are enforced in the database', async () => {
+  const [sub] = await as<{ plan: string; status: string }>(U.ownerA, `select plan, status from subscriptions`)
+  assert.deepEqual([sub.plan, sub.status], ['growth', 'trialing'], 'new organizations start on a Growth trial')
+  await rejects(as(U.ownerA, `update subscriptions set plan = 'enterprise'`), /permission denied/)
+  await rejects(as(U.ownerA, `insert into subscriptions (org_id, plan, status) values ($1, 'enterprise', 'active')`, [orgB]), /permission denied/)
+  assert.equal((await as(U.ownerB, `select 1 from subscriptions where org_id = $1`, [orgA])).length, 0)
+
+  // Meridian downgraded to Starter: no scenarios, no client portal, no automation, max 5 seats
+  await admin(`update subscriptions set plan = 'starter', status = 'active' where org_id = $1`, [orgB])
+  await rejects(as(U.ownerB, `insert into capacity_scenarios (org_id, name) values ($1, 'Plan B')`, [orgB]), /not included in your plan/)
+  await rejects(as(U.ownerB, `update projects set client_visible = true where id = $1`, [projectB]), /client portal/)
+  const wsB = (await admin<{ id: string }>(`select id from workspaces where org_id = $1`, [orgB]))[0].id
+  for (let i = 0; i < 4; i++) {
+    await as(U.ownerB, `insert into invitations (org_id, workspace_id, email, role) values ($1, $2, $3, 'worker')`, [orgB, wsB, `p${i}@meridian.test`])
+  }
+  await rejects(as(U.ownerB, `insert into invitations (org_id, workspace_id, email, role) values ($1, $2, 'p9@meridian.test', 'worker')`, [orgB, wsB]), /seats are in use/)
+
+  // An expired trial falls back to Starter limits
+  await admin(`update subscriptions set plan = 'scale', status = 'trialing', trial_ends_at = current_date - 1 where org_id = $1`, [orgB])
+  assert.equal((await as<{ p: string }>(U.ownerB, `select org_plan($1) as p`, [orgB]))[0].p, 'starter')
+  // Growth keeps scenarios available for Northstar
+  await as(U.leadA, `insert into capacity_scenarios (org_id, name) values ($1, 'Growth scenario')`, [orgA])
+
+  // Monitoring events: users write their own; only admins read them
+  await as(U.workerA, `insert into client_events (org_id, user_id, level, source, message) values ($1, auth.uid(), 'error', 'ui', 'boom')`, [orgA])
+  await rejects(as(U.workerA, `insert into client_events (org_id, user_id, level, source, message) values ($1, $2, 'error', 'ui', 'spoof')`, [orgA, U.pmA]), /row-level security/)
+  assert.equal((await as(U.workerA, `select 1 from client_events`)).length, 0)
+  assert.equal((await as(U.adminA, `select 1 from client_events`)).length, 1)
+  await rejects(as(U.adminA, `select apply_retention(90)`), /Only an organization owner/)
+  await as(U.ownerA, `select apply_retention(90)`)
 })

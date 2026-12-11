@@ -1,5 +1,14 @@
 import type {
   ActiveTimer,
+  AutomationRule,
+  AutomationRun,
+  AutomationTrigger,
+  ClientEvent,
+  IntegrationConnection,
+  IntegrationProvider,
+  PlanId,
+  ProjectDocument,
+  Subscription,
   AuditLogEntry,
   BillingModel,
   CapacityAllocation,
@@ -54,6 +63,7 @@ import { addDaysIso, getMondayOfWeek } from '../domain/capacity'
 import { assertTimeEntryEditable, assertValidTimesheetTransition, computeActiveTimerSeconds } from '../domain/timesheets'
 import { createSeedDatabase, hashLocalPassword } from './seedData'
 import { activeBackendMode } from '../supabase'
+import { FEATURE_LABELS, getEntitlements, PLANS, type Feature } from '../domain/plans'
 
 const DB_STORAGE_KEY = 'workpulse_commercial_db_v2'
 const SESSION_STORAGE_KEY = 'workpulse_session_member_id_v2'
@@ -72,8 +82,18 @@ export function createEmptyDatabase(): WorkPulseDatabase {
     holidays: [], time_off: [], clients: [], portfolios: [], templates: [], intake_requests: [], projects: [],
     phases: [], milestones: [], work_items: [], risks_issues: [], status_updates: [], allocations: [], scenarios: [],
     billable_codes: [], active_timers: [], time_entries: [], timesheets: [], rate_cards: [], notifications: [],
-    saved_views: [], audit_logs: [],
+    saved_views: [], audit_logs: [], integrations: [], automation_rules: [], automation_runs: [], documents: [],
+    subscriptions: [], client_events: [],
   }
+}
+
+/** Older saved data (before integrations/subscriptions existed) gains the new empty collections. */
+export function normalizeDatabase(db: WorkPulseDatabase): WorkPulseDatabase {
+  const empty = createEmptyDatabase()
+  for (const key of Object.keys(empty) as (keyof WorkPulseDatabase)[]) {
+    if (key !== 'schema_version' && !Array.isArray(db[key])) (db as unknown as Record<string, unknown>)[key] = []
+  }
+  return db
 }
 
 export type CommitHook = (reason: string) => void
@@ -108,7 +128,7 @@ export class WorkPulseEngine {
   constructor(options?: { storage?: StorageLike; initialDb?: WorkPulseDatabase; enableBroadcast?: boolean }) {
     this.storage = options?.storage ?? (typeof window !== 'undefined' && window.localStorage ? window.localStorage : new MemoryStorage())
     if (options?.initialDb) {
-      this.db = structuredClone(options.initialDb)
+      this.db = normalizeDatabase(structuredClone(options.initialDb))
       this.persist('init', false)
     } else {
       this.db = this.loadFromStorage()
@@ -141,7 +161,7 @@ export class WorkPulseEngine {
       try {
         const parsed = JSON.parse(raw) as WorkPulseDatabase
         if (parsed && parsed.schema_version === 2 && Array.isArray(parsed.organizations)) {
-          return parsed
+          return normalizeDatabase(parsed)
         }
       } catch {
         // fall through to seed
@@ -438,6 +458,8 @@ export class WorkPulseEngine {
   ): Invitation {
     this.checkSimulatedFailure()
     assertPermission(actor, 'admin.invite', 'Only organization owners and admins can send workspace invitations.')
+    if (input.role !== 'client_guest') this.assertSeatAvailable(actor.org_id)
+    else this.assertFeature(actor.org_id, 'client_portal')
     const email = input.email.trim().toLowerCase()
     if (!email.includes('@')) throw new ValidationError('Enter a valid email address for the invitee.')
     if (input.role === 'client_guest' && !input.client_id) {
@@ -606,6 +628,15 @@ export class WorkPulseEngine {
       audit_logs: ['org_owner', 'admin', 'finance_reviewer'].includes(actor.role)
         ? this.db.audit_logs.filter((a) => a.org_id === actor.org_id)
         : [],
+      integrations: ['org_owner', 'admin', 'delivery_lead'].includes(actor.role) ? this.db.integrations.filter((c) => c.org_id === actor.org_id) : [],
+      automation_rules: ['org_owner', 'admin', 'delivery_lead'].includes(actor.role) ? this.db.automation_rules.filter((r) => r.org_id === actor.org_id) : [],
+      automation_runs: ['org_owner', 'admin', 'delivery_lead'].includes(actor.role) ? this.db.automation_runs.filter((r) => r.org_id === actor.org_id) : [],
+      documents: this.db.documents.filter(
+        (d) => d.org_id === actor.org_id && visibleProjectIds.has(d.project_id) && (!isClientGuest || d.client_visible)
+      ),
+      subscription: this.db.subscriptions.find((x) => x.org_id === actor.org_id) ?? null,
+      entitlements: getEntitlements(this.db.subscriptions.find((x) => x.org_id === actor.org_id)),
+      client_events: ['org_owner', 'admin'].includes(actor.role) ? this.db.client_events.filter((e) => e.org_id === actor.org_id) : [],
     }
   }
 
@@ -618,6 +649,301 @@ export class WorkPulseEngine {
       throw new PermissionDeniedError('This project is not published to your client portal.')
     }
     return project
+  }
+
+  // ==================== PLANS & ENTITLEMENTS ====================
+
+  getSubscription(orgId: string): Subscription | undefined {
+    return this.db.subscriptions.find((x) => x.org_id === orgId)
+  }
+
+  getEntitlementsFor(orgId: string) {
+    return getEntitlements(this.getSubscription(orgId))
+  }
+
+  private assertFeature(orgId: string, feature: Feature): void {
+    const ent = this.getEntitlementsFor(orgId)
+    if (!ent.has(feature)) {
+      throw new PermissionDeniedError(`${FEATURE_LABELS[feature]} is not included in the ${ent.plan.name} plan. An owner can upgrade under Subscription.`)
+    }
+  }
+
+  private assertSeatAvailable(orgId: string): void {
+    const ent = this.getEntitlementsFor(orgId)
+    if (ent.seats === null) return
+    const used =
+      this.db.members.filter((m) => m.org_id === orgId && m.active && m.role !== 'client_guest').length +
+      this.db.invitations.filter((i) => i.org_id === orgId && i.status === 'pending' && i.role !== 'client_guest').length
+    if (used >= ent.seats) {
+      throw new ValidationError(`All ${ent.seats} seats on the ${ent.plan.name} plan are in use (including pending invitations). Add seats or upgrade under Subscription.`)
+    }
+  }
+
+  private assertProjectCapacity(orgId: string): void {
+    const ent = this.getEntitlementsFor(orgId)
+    if (ent.plan.maxActiveProjects === null) return
+    const active = this.db.projects.filter((p) => p.org_id === orgId && (p.status === 'active' || p.status === 'planning')).length
+    if (active >= ent.plan.maxActiveProjects) {
+      throw new ValidationError(`The ${ent.plan.name} plan allows ${ent.plan.maxActiveProjects} active projects. Complete a project or upgrade under Subscription.`)
+    }
+  }
+
+  /**
+   * Local demo billing: changes the plan without any payment. With Supabase, plan changes go through the
+   * billing Edge Function (Stripe Checkout, test mode until live keys are approved) and the webhook updates the row.
+   */
+  changePlanDemo(actor: MemberProfile, plan: PlanId, interval: 'month' | 'year', seats: number): Subscription {
+    this.checkSimulatedFailure()
+    if (actor.role !== 'org_owner') throw new PermissionDeniedError('Only an organization owner can change the subscription.')
+    const def = PLANS[plan]
+    if (!Number.isInteger(seats) || seats < 1) throw new ValidationError('Seats must be a whole number of at least 1.')
+    if (def.maxSeats !== null && seats > def.maxSeats) throw new ValidationError(`The ${def.name} plan supports up to ${def.maxSeats} seats.`)
+    const used = this.db.members.filter((m) => m.org_id === actor.org_id && m.active && m.role !== 'client_guest').length
+    if (seats < used) throw new ValidationError(`You have ${used} active members; choose at least ${used} seats or deactivate members first.`)
+    let sub = this.getSubscription(actor.org_id)
+    if (!sub) {
+      sub = {
+        id: genId('sub'), org_id: actor.org_id, plan, status: 'active', billing_interval: interval, seats, trial_ends_at: null,
+        current_period_end: null, provider: 'none', provider_customer_id: null, provider_mode: null, created_at: nowIso(), version: 1,
+      }
+      this.db.subscriptions.push(sub)
+    }
+    const previous = `${sub.plan}/${sub.seats}`
+    Object.assign(sub, {
+      plan, billing_interval: interval, seats, status: 'active',
+      trial_ends_at: null, current_period_end: addDaysIso(nowIso().slice(0, 10), interval === 'year' ? 365 : 30), version: sub.version + 1,
+    })
+    this.addAudit(actor, 'subscription.changed', 'subscription', sub.id, `Plan ${previous} -> ${plan}/${seats} (${interval}, demo billing, no payment taken)`)
+    this.persist('subscription_changed')
+    return sub
+  }
+
+  // ==================== INTEGRATIONS ====================
+
+  private assertOrgAdmin(actor: MemberProfile, what: string): void {
+    if (!['org_owner', 'admin'].includes(actor.role)) throw new PermissionDeniedError(`Only organization owners and admins can manage ${what}.`)
+  }
+
+  saveIntegration(actor: MemberProfile, provider: IntegrationProvider, settings: IntegrationConnection['settings'], status: 'configured' | 'pending_authorization' | 'disabled' = 'configured'): IntegrationConnection {
+    this.checkSimulatedFailure()
+    this.assertOrgAdmin(actor, 'integrations')
+    this.assertFeature(actor.org_id, provider === 'xero' || provider === 'quickbooks' ? 'accounting_sync' : 'integrations')
+    for (const [k, v] of Object.entries(settings)) {
+      if (/secret|token|password|api[_-]?key/i.test(k)) throw new ValidationError(`"${k}" looks like a credential. Secrets are stored server-side by the connection flow, never in settings.`)
+      if (typeof v === 'string' && v.length > 500) throw new ValidationError(`Setting "${k}" is too long.`)
+    }
+    if (provider === 'webhook') {
+      const url = String(settings.url ?? '')
+      if (!/^https:\/\/[^\s/$.?#].[^\s]*$/i.test(url)) throw new ValidationError('Webhook URL must be an https:// address.')
+    }
+    let conn = this.db.integrations.find((c) => c.org_id === actor.org_id && c.provider === provider)
+    if (!conn) {
+      conn = {
+        id: genId('int'), org_id: actor.org_id, provider, status, settings, connected_by: null, connected_at: null,
+        last_sync_at: null, last_error: null, created_at: nowIso(), version: 1,
+      }
+      this.db.integrations.push(conn)
+    } else {
+      // A connection that was authorised stays connected when only settings change.
+      Object.assign(conn, { settings, status: conn.status === 'connected' && status === 'configured' ? 'connected' : status, version: conn.version + 1 })
+    }
+    this.addAudit(actor, 'integration.saved', 'integration', conn.id, `${provider}: ${conn.status}`)
+    this.persist('integration_saved')
+    return conn
+  }
+
+  removeIntegration(actor: MemberProfile, connectionId: string): void {
+    this.checkSimulatedFailure()
+    this.assertOrgAdmin(actor, 'integrations')
+    const conn = this.db.integrations.find((c) => c.id === connectionId)
+    if (!conn) throw new ValidationError('Integration not found.')
+    assertSameOrg(actor, conn.org_id)
+    this.db.integrations = this.db.integrations.filter((c) => c.id !== connectionId)
+    this.addAudit(actor, 'integration.removed', 'integration', connectionId, `Disconnected ${conn.provider}`)
+    this.persist('integration_removed')
+  }
+
+  // ==================== AUTOMATION ====================
+
+  saveAutomationRule(actor: MemberProfile, input: Pick<AutomationRule, 'name' | 'trigger' | 'conditions' | 'actions' | 'enabled'> & { id?: string }): AutomationRule {
+    this.checkSimulatedFailure()
+    this.assertOrgAdmin(actor, 'automation')
+    this.assertFeature(actor.org_id, 'automation')
+    if (!input.name.trim()) throw new ValidationError('Give the rule a name.')
+    if (input.actions.length === 0) throw new ValidationError('Add at least one action.')
+    for (const a of input.actions) {
+      if (a.type === 'webhook' && !this.db.integrations.some((c) => c.id === a.target && c.org_id === actor.org_id && c.provider === 'webhook')) {
+        throw new ValidationError('Choose a configured webhook integration for the webhook action.')
+      }
+      if (a.type === 'notify_user' && !this.db.members.some((m) => m.id === a.target && m.org_id === actor.org_id)) {
+        throw new ValidationError('Choose a member of this organization to notify.')
+      }
+    }
+    if (input.id) {
+      const rule = this.db.automation_rules.find((r) => r.id === input.id)
+      if (!rule) throw new ValidationError('Rule not found.')
+      assertSameOrg(actor, rule.org_id)
+      Object.assign(rule, { name: input.name.trim(), trigger: input.trigger, conditions: input.conditions, actions: input.actions, enabled: input.enabled, version: rule.version + 1 })
+      this.addAudit(actor, 'automation.updated', 'automation_rule', rule.id, `Updated rule "${rule.name}"`)
+      this.persist('automation_saved')
+      return rule
+    }
+    const ent = this.getEntitlementsFor(actor.org_id)
+    if (this.db.automation_rules.filter((r) => r.org_id === actor.org_id).length >= ent.plan.maxAutomationRules) {
+      throw new ValidationError(`The ${ent.plan.name} plan allows ${ent.plan.maxAutomationRules} automation rules.`)
+    }
+    const rule: AutomationRule = {
+      id: genId('auto'), org_id: actor.org_id, name: input.name.trim(), trigger: input.trigger, conditions: input.conditions,
+      actions: input.actions, enabled: input.enabled, run_count: 0, last_run_at: null, created_by: actor.id, created_at: nowIso(), version: 1,
+    }
+    this.db.automation_rules.push(rule)
+    this.addAudit(actor, 'automation.created', 'automation_rule', rule.id, `Created rule "${rule.name}"`)
+    this.persist('automation_saved')
+    return rule
+  }
+
+  deleteAutomationRule(actor: MemberProfile, ruleId: string): void {
+    this.checkSimulatedFailure()
+    this.assertOrgAdmin(actor, 'automation')
+    const rule = this.db.automation_rules.find((r) => r.id === ruleId)
+    if (!rule) throw new ValidationError('Rule not found.')
+    assertSameOrg(actor, rule.org_id)
+    this.db.automation_rules = this.db.automation_rules.filter((r) => r.id !== ruleId)
+    this.addAudit(actor, 'automation.deleted', 'automation_rule', ruleId, `Deleted rule "${rule.name}"`)
+    this.persist('automation_deleted')
+  }
+
+  /** Evaluates enabled rules for an event. Runs inside the triggering change, so it is saved atomically with it. */
+  private runAutomations(actor: MemberProfile, trigger: AutomationTrigger, ctx: { subject: string; projectId?: string; fields?: Record<string, string> }): void {
+    const ent = this.getEntitlementsFor(actor.org_id)
+    if (!ent.has('automation')) return
+    const rules = this.db.automation_rules.filter((r) => r.org_id === actor.org_id && r.enabled && r.trigger === trigger)
+    for (const rule of rules) {
+      const fields = { actor: actor.full_name, subject: ctx.subject, ...(ctx.fields ?? {}) }
+      const matches = rule.conditions.every((c) => {
+        const v = String((fields as Record<string, string>)[c.field] ?? '')
+        if (c.op === 'equals') return v === c.value
+        if (c.op === 'not_equals') return v !== c.value
+        if (c.op === 'contains') return v.toLowerCase().includes(c.value.toLowerCase())
+        return Number(v) > Number(c.value)
+      })
+      const record = (status: AutomationRun['status'], detail: string) => {
+        this.db.automation_runs.push({ id: genId('run'), org_id: actor.org_id, rule_id: rule.id, trigger, status, detail, created_at: nowIso() })
+        if (this.db.automation_runs.length > 500) this.db.automation_runs.splice(0, this.db.automation_runs.length - 500)
+      }
+      if (!matches) {
+        record('skipped', 'Conditions not met')
+        continue
+      }
+      const render = (t: string) => t.replace(/\{\{(\w+)\}\}/g, (_m, k: string) => String((fields as Record<string, string>)[k] ?? ''))
+      const details: string[] = []
+      let queued = false
+      for (const action of rule.actions) {
+        const text = render(action.message || `${rule.name}: ${ctx.subject}`)
+        const link = ctx.projectId ? `/projects/${ctx.projectId}` : trigger.startsWith('timesheet') ? '/timesheets' : '/'
+        let recipients: string[] = []
+        if (action.type === 'notify_role') recipients = this.db.members.filter((m) => m.org_id === actor.org_id && m.active && m.role === action.target).map((m) => m.id)
+        else if (action.type === 'notify_user') recipients = [action.target]
+        else if (action.type === 'notify_project_manager') {
+          const pm = this.db.projects.find((p) => p.id === ctx.projectId)?.manager_id
+          recipients = pm ? [pm] : []
+        } else if (action.type === 'webhook') {
+          queued = true
+          details.push('webhook queued for server delivery')
+        }
+        recipients.filter((id) => id !== actor.id).forEach((id) => this.notify(actor.org_id, id, 'schedule_change', rule.name, text, link))
+        if (recipients.length) details.push(`notified ${recipients.length}`)
+      }
+      rule.run_count += 1
+      rule.last_run_at = nowIso()
+      record(queued ? 'queued' : 'success', details.join('; ') || 'No recipients')
+    }
+  }
+
+  // ==================== DOCUMENTS ====================
+
+  addDocument(actor: MemberProfile, input: Pick<ProjectDocument, 'project_id' | 'name' | 'mime_type' | 'size_bytes' | 'storage_path' | 'client_visible'>): ProjectDocument {
+    this.checkSimulatedFailure()
+    if (actor.role === 'client_guest') throw new PermissionDeniedError('Client guests cannot upload documents.')
+    this.assertFeature(actor.org_id, 'documents')
+    const project = this.db.projects.find((p) => p.id === input.project_id)
+    if (!project) throw new ValidationError('Project not found.')
+    assertSameOrg(actor, project.org_id)
+    if (input.size_bytes > 50 * 1024 * 1024) throw new ValidationError('Files must be 50 MB or smaller.')
+    if (!input.name.trim()) throw new ValidationError('File name is required.')
+    const doc: ProjectDocument = { id: genId('doc'), org_id: actor.org_id, uploaded_by: actor.id, created_at: nowIso(), version: 1, ...input, name: input.name.trim() }
+    this.db.documents.push(doc)
+    this.addAudit(actor, 'document.uploaded', 'project_document', doc.id, `Uploaded "${doc.name}" to ${project.code}`)
+    this.persist('document_added')
+    return doc
+  }
+
+  updateDocument(actor: MemberProfile, docId: string, patch: Pick<ProjectDocument, 'client_visible'>): ProjectDocument {
+    this.checkSimulatedFailure()
+    const doc = this.db.documents.find((d) => d.id === docId)
+    if (!doc) throw new ValidationError('Document not found.')
+    assertSameOrg(actor, doc.org_id)
+    if (doc.uploaded_by !== actor.id && !['org_owner', 'admin', 'delivery_lead', 'project_manager'].includes(actor.role)) {
+      throw new PermissionDeniedError('Only the uploader or a project manager can change this document.')
+    }
+    if (patch.client_visible) this.assertFeature(actor.org_id, 'client_portal')
+    Object.assign(doc, patch, { version: doc.version + 1 })
+    this.addAudit(actor, 'document.updated', 'project_document', doc.id, `client_visible=${doc.client_visible} on "${doc.name}"`)
+    this.persist('document_updated')
+    return doc
+  }
+
+  deleteDocument(actor: MemberProfile, docId: string): ProjectDocument {
+    this.checkSimulatedFailure()
+    const doc = this.db.documents.find((d) => d.id === docId)
+    if (!doc) throw new ValidationError('Document not found.')
+    assertSameOrg(actor, doc.org_id)
+    if (doc.uploaded_by !== actor.id && !['org_owner', 'admin', 'delivery_lead', 'project_manager'].includes(actor.role)) {
+      throw new PermissionDeniedError('Only the uploader or a project manager can delete this document.')
+    }
+    this.db.documents = this.db.documents.filter((d) => d.id !== docId)
+    this.addAudit(actor, 'document.deleted', 'project_document', doc.id, `Deleted "${doc.name}"`)
+    this.persist('document_deleted')
+    return doc
+  }
+
+  // ==================== GOVERNANCE & MONITORING ====================
+
+  /** Full export of one organization's data (owners and admins) for portability and backups. Credentials are excluded. */
+  exportOrganizationData(actor: MemberProfile): Record<string, unknown> {
+    this.assertOrgAdmin(actor, 'data exports')
+    const org = actor.org_id
+    const out: Record<string, unknown> = { exported_at: nowIso(), exported_by: actor.email, format: 'workpulse-export-v1' }
+    for (const [key, rows] of Object.entries(this.db)) {
+      if (!Array.isArray(rows) || key === 'accounts') continue
+      out[key] = (rows as { org_id?: string; id?: string }[]).filter((r) => (key === 'organizations' ? r.id === org : r.org_id === org))
+    }
+    this.addAudit(actor, 'governance.export', 'organization', org, 'Exported organization data')
+    this.persist('governance_export')
+    return out
+  }
+
+  /** Removes time entries and notifications older than the retention window (owners only). Approved time is kept for finance. */
+  applyRetentionPolicy(actor: MemberProfile, days: number): { removedNotifications: number; removedEvents: number } {
+    this.checkSimulatedFailure()
+    if (actor.role !== 'org_owner') throw new PermissionDeniedError('Only an organization owner can apply data retention.')
+    if (!Number.isInteger(days) || days < 30) throw new ValidationError('Retention must be at least 30 days.')
+    const cutoff = new Date(Date.now() - days * 86400000).toISOString()
+    const beforeN = this.db.notifications.length
+    const beforeE = this.db.client_events.length
+    this.db.notifications = this.db.notifications.filter((n) => n.org_id !== actor.org_id || n.created_at >= cutoff)
+    this.db.client_events = this.db.client_events.filter((e) => e.org_id !== actor.org_id || e.created_at >= cutoff)
+    const result = { removedNotifications: beforeN - this.db.notifications.length, removedEvents: beforeE - this.db.client_events.length }
+    this.addAudit(actor, 'governance.retention', 'organization', actor.org_id, `Applied ${days}-day retention: ${result.removedNotifications} notifications, ${result.removedEvents} events removed`)
+    this.persist('governance_retention')
+    return result
+  }
+
+  logClientEvent(orgId: string, userId: string | null, level: ClientEvent['level'], source: string, message: string, context: ClientEvent['context'] = {}): void {
+    if (!this.db.organizations.some((o) => o.id === orgId)) return
+    this.db.client_events.push({ id: genId('evt'), org_id: orgId, user_id: userId, level, source: source.slice(0, 80), message: message.slice(0, 500), context, created_at: nowIso() })
+    if (this.db.client_events.length > 300) this.db.client_events.splice(0, this.db.client_events.length - 300)
+    this.persist('client_event')
   }
 
   // ==================== ADMIN: WORKSPACES, TEAMS, MEMBERS, SETTINGS ====================
@@ -864,6 +1190,7 @@ export class WorkPulseEngine {
     }
     this.db.intake_requests.unshift(req)
     this.addAudit(actor, 'intake.created', 'intake_request', req.id, `Created intake request "${req.title}"`)
+    this.runAutomations(actor, 'intake_created', { subject: input.title, fields: { priority: input.priority } })
     this.persist('intake_created')
     return req
   }
@@ -897,6 +1224,7 @@ export class WorkPulseEngine {
     if (!req) throw new ValidationError('Intake request not found.')
     assertSameOrg(actor, req.org_id)
     if (req.converted_project_id) throw new ValidationError('This intake request was already converted into a project.')
+    this.assertProjectCapacity(actor.org_id)
     if (req.status !== 'approved') {
       throw new ValidationError(`Only approved requests can be converted (this one is "${req.status}"). Approve it first.`)
     }
@@ -1074,8 +1402,13 @@ export class WorkPulseEngine {
         proj.version
       )
     }
+    if (patch.client_visible && !proj.client_visible) this.assertFeature(actor.org_id, 'client_portal')
+    const prevHealth = proj.health
     Object.assign(proj, patch, { version: proj.version + 1 })
     this.addAudit(actor, 'project.updated', 'project', proj.id, `Updated project ${proj.code} (${Object.keys(patch).join(', ')})`)
+    if (patch.health && patch.health !== prevHealth) {
+      this.runAutomations(actor, 'project_health_changed', { subject: `${proj.code} ${proj.name}`, projectId: proj.id, fields: { health: patch.health, previous: prevHealth } })
+    }
     this.persist('project_updated')
     return proj
   }
@@ -1117,6 +1450,7 @@ export class WorkPulseEngine {
     if (patch.client_published !== undefined) {
       this.addAudit(actor, 'milestone.client_visibility', 'milestone', ms.id, `Set client_published=${patch.client_published} on "${ms.title}"`)
     }
+    if (patch.status === 'at_risk') this.runAutomations(actor, 'milestone_at_risk', { subject: ms.title, projectId: ms.project_id })
     this.persist('milestone_updated')
     return ms
   }
@@ -1231,6 +1565,7 @@ export class WorkPulseEngine {
       this.notify(actor.org_id, patch.assignee_id, 'assignment', `Task assigned: ${wi.title}`, `${actor.full_name} assigned "${wi.title}" to you.`, `/projects/${wi.project_id}`)
     }
     if (patch.status === 'blocked' && prevStatus !== 'blocked') {
+      this.runAutomations(actor, 'task_blocked', { subject: wi.title, projectId: wi.project_id, fields: { reason: wi.blocker_reason ?? '' } })
       const proj = this.db.projects.find((p) => p.id === wi.project_id)
       if (proj?.manager_id && proj.manager_id !== actor.id) {
         this.notify(actor.org_id, proj.manager_id, 'blocker', `Blocker flagged: ${wi.title}`, wi.blocker_reason || 'Blocked without detail.', `/projects/${wi.project_id}`)
@@ -1476,6 +1811,7 @@ export class WorkPulseEngine {
   createScenario(actor: MemberProfile, input: { name: string; description: string; notes?: string }): CapacityScenario {
     this.checkSimulatedFailure()
     assertPermission(actor, 'scenario.manage')
+    this.assertFeature(actor.org_id, 'scenarios')
     if (!input.name.trim()) throw new ValidationError('Scenario name is required.')
     const cloned = structuredClone(this.db.allocations.filter((a) => a.org_id === actor.org_id))
     const scenario: CapacityScenario = {
@@ -1653,6 +1989,7 @@ export class WorkPulseEngine {
     }
 
     this.addAudit(actor, 'scenario.published', 'scenario', scn.id, `Published scenario "${scn.name}" (hours delta: ${nextHours - prevHours}h, cost delta: $${costDelta})`)
+    this.runAutomations(actor, 'scenario_published', { subject: scn.name })
     this.persist('scenario_published')
     return scn
   }
@@ -1963,6 +2300,7 @@ export class WorkPulseEngine {
     })
 
     this.addAudit(actor, 'timesheet.submitted', 'timesheet', ts.id, `Submitted week ${normalized} (${totalHours}h)`)
+    this.runAutomations(actor, 'timesheet_submitted', { subject: `week of ${normalized}`, fields: { hours: totalHours } })
     this.persist('timesheet_submitted')
     return ts
   }
@@ -2011,6 +2349,12 @@ export class WorkPulseEngine {
       '/timesheets'
     )
     this.addAudit(actor, `timesheet.${nextStatus}`, 'timesheet', ts.id, `${nextStatus.toUpperCase()} ${owner?.full_name ?? ts.user_id} (${ts.week_start}): ${ts.review_comment}`)
+    if (nextStatus === 'approved' || nextStatus === 'returned') {
+      this.runAutomations(actor, nextStatus === 'approved' ? 'timesheet_approved' : 'timesheet_returned', {
+        subject: `${owner?.full_name ?? 'member'} · week of ${ts.week_start}`,
+        fields: { member: owner?.full_name ?? '' },
+      })
+    }
     this.persist('timesheet_reviewed')
     return ts
   }

@@ -28,6 +28,7 @@ import { HoursFunnelVisual, MilestoneStepper, RadialGauge } from '@/components/V
 import { AvatarChip, HorizontalMeter } from '@/components/VisualPrimitives'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { ProjectDocuments } from '@/components/ProjectDocuments'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -35,7 +36,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { formatDuration } from '@/lib/utils'
 import type { Priority, ProjectHealth, TaskStatus, WorkItem } from '@/types'
 
-type WorkspaceTab = 'delivery' | 'schedule' | 'team' | 'time' | 'budget' | 'activity'
+type WorkspaceTab = 'delivery' | 'schedule' | 'team' | 'time' | 'budget' | 'activity' | 'documents'
 
 export default function ProjectWorkspace() {
   const { projectId } = useParams()
@@ -348,6 +349,7 @@ export default function ProjectWorkspace() {
           ['time', `Time (${projectEntries.length})`],
           ['budget', 'Budget & Margin'],
           ['activity', `Activity, Risks & Updates (${projectRisks.length + projectUpdates.length})`],
+          ['documents', `Documents (${data.documents.filter((d) => d.project_id === project.id).length})`],
         ] as [WorkspaceTab, string][]).map(([key, label]) => (
           <button
             key={key}
@@ -796,6 +798,10 @@ export default function ProjectWorkspace() {
       )}
 
       {/* TAB 6: ACTIVITY, RISKS & STATUS UPDATES */}
+      {tab === 'documents' && (
+        <ProjectDocuments project={project} member={member} documents={data.documents} canEdit={role !== 'client_guest'} />
+      )}
+
       {tab === 'activity' && (
         <div className="grid gap-4 lg:grid-cols-2">
           {/* Status Updates */}

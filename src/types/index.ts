@@ -492,6 +492,124 @@ export interface WorkPulseDatabase {
   notifications: NotificationItem[]
   saved_views: SavedView[]
   audit_logs: AuditLogEntry[]
+  integrations: IntegrationConnection[]
+  automation_rules: AutomationRule[]
+  automation_runs: AutomationRun[]
+  documents: ProjectDocument[]
+  subscriptions: Subscription[]
+  client_events: ClientEvent[]
+}
+
+// ==================== INTEGRATIONS, AUTOMATION, DOCUMENTS ====================
+
+export type IntegrationProvider = 'microsoft365' | 'google_workspace' | 'xero' | 'quickbooks' | 'slack' | 'webhook' | 'sharepoint' | 'google_drive'
+export type IntegrationStatus = 'configured' | 'pending_authorization' | 'connected' | 'error' | 'disabled'
+
+export interface IntegrationConnection {
+  id: string
+  org_id: string
+  provider: IntegrationProvider
+  status: IntegrationStatus
+  settings: Record<string, string | number | boolean>
+  connected_by: string | null
+  connected_at: string | null
+  last_sync_at: string | null
+  last_error: string | null
+  created_at: string
+  version: number
+}
+
+export type AutomationTrigger =
+  | 'timesheet_submitted'
+  | 'timesheet_returned'
+  | 'timesheet_approved'
+  | 'task_blocked'
+  | 'intake_created'
+  | 'project_health_changed'
+  | 'scenario_published'
+  | 'milestone_at_risk'
+
+export interface AutomationCondition {
+  field: string
+  op: 'equals' | 'not_equals' | 'contains' | 'greater_than'
+  value: string
+}
+
+export interface AutomationAction {
+  type: 'notify_role' | 'notify_user' | 'notify_project_manager' | 'webhook'
+  target: string // role, user id, or webhook connection id
+  message: string
+}
+
+export interface AutomationRule {
+  id: string
+  org_id: string
+  name: string
+  trigger: AutomationTrigger
+  conditions: AutomationCondition[]
+  actions: AutomationAction[]
+  enabled: boolean
+  run_count: number
+  last_run_at: string | null
+  created_by: string | null
+  created_at: string
+  version: number
+}
+
+export interface AutomationRun {
+  id: string
+  org_id: string
+  rule_id: string
+  trigger: AutomationTrigger
+  status: 'success' | 'skipped' | 'failed' | 'queued'
+  detail: string
+  created_at: string
+}
+
+export interface ProjectDocument {
+  id: string
+  org_id: string
+  project_id: string
+  name: string
+  mime_type: string
+  size_bytes: number
+  /** Supabase Storage object path (org_id/project_id/file); in the local demo engine, a data: URL. */
+  storage_path: string
+  uploaded_by: string | null
+  client_visible: boolean
+  created_at: string
+  version: number
+}
+
+// ==================== COMMERCIAL: SUBSCRIPTIONS, MONITORING ====================
+
+export type PlanId = 'starter' | 'growth' | 'scale' | 'enterprise'
+
+export interface Subscription {
+  id: string
+  org_id: string
+  plan: PlanId
+  status: 'trialing' | 'active' | 'past_due' | 'canceled'
+  billing_interval: 'month' | 'year'
+  seats: number
+  trial_ends_at: string | null
+  current_period_end: string | null
+  provider: 'none' | 'stripe'
+  provider_customer_id: string | null
+  provider_mode: 'test' | 'live' | null
+  created_at: string
+  version: number
+}
+
+export interface ClientEvent {
+  id: string
+  org_id: string
+  user_id: string | null
+  level: 'error' | 'warning' | 'info'
+  source: string
+  message: string
+  context: Record<string, string | number | boolean | null>
+  created_at: string
 }
 
 export interface SessionContext {

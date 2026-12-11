@@ -72,6 +72,12 @@ export const MAPPINGS: Mapping[] = [
   { key: 'notifications', table: 'notifications', mode: 'rw' },
   { key: 'saved_views', table: 'saved_views', mode: 'rw' },
   { key: 'audit_logs', table: 'audit_logs', mode: 'read' },
+  { key: 'integrations', table: 'integration_connections', mode: 'rw' },
+  { key: 'automation_rules', table: 'automation_rules', mode: 'rw' },
+  { key: 'automation_runs', table: 'automation_runs', mode: 'insert' },
+  { key: 'documents', table: 'project_documents', mode: 'rw' },
+  { key: 'subscriptions', table: 'subscriptions', mode: 'read' },
+  { key: 'client_events', table: 'client_events', mode: 'insert' },
 ]
 
 /** Profile columns a member may change on their own row (matches the column grant in 003). */
@@ -83,7 +89,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
 export interface RowChange {
   table: string
-  op: 'insert' | 'update' | 'delete'
+  op: 'insert' | 'update' | 'delete' | 'notify'
   id: string
   values?: Row | Partial<Row>
 }
@@ -102,6 +108,10 @@ export function diffDatabases(before: WorkPulseDatabase, after: WorkPulseDatabas
       nextIds.add(row.id)
       const old = prev.get(row.id)
       if (!old) {
+        if (m.key === 'notifications' && row.recipient_id !== selfId) {
+          inserts.push({ table: m.table, op: 'notify', id: row.id, values: row })
+          continue
+        }
         if (m.mode === 'rw' || m.mode === 'insert') {
           const mapped = m.toRow ? m.toRow(row) : row
           const values = Object.fromEntries(Object.entries(mapped).filter(([k]) => !SERVER_COLUMNS.has(k))) as Row
@@ -230,6 +240,12 @@ class CloudSync {
       const sb = this.sb!
       for (const c of changes) {
         const q = sb.from(c.table)
+        if (c.op === 'notify') {
+          const n = c.values as Row
+          const { error } = await sb.rpc('notify_member', { p_recipient: n.recipient_id, p_category: n.category, p_title: n.title, p_body: n.body, p_link: n.link_to })
+          if (error) throw new Error(`${reason}: ${error.message}`)
+          continue
+        }
         const { error } =
           c.op === 'insert'
             ? await q.insert(c.values!)

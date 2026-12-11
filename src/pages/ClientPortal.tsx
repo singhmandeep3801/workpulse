@@ -1,4 +1,5 @@
 import { Globe, Lock } from 'lucide-react'
+import { ProjectDocuments } from '@/components/ProjectDocuments'
 import { useAuth } from '@/context/AuthContext'
 import { useWorkspaceData } from '@/hooks/useWorkspaceData'
 import { EmptyState, HealthBadge, TaskStatusBadge } from '@/components/StatusPrimitives'
@@ -124,6 +125,13 @@ export default function ClientPortal() {
               </Card>
             )
           })}
+        </div>
+      )}
+      {data.documents.length > 0 && member && (
+        <div className="grid gap-3 lg:grid-cols-2">
+          {data.projects.filter((p) => data.documents.some((d) => d.project_id === p.id)).map((p) => (
+            <ProjectDocuments key={p.id} project={p} member={member} documents={data.documents} canEdit={false} />
+          ))}
         </div>
       )}
     </div>
