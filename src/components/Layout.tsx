@@ -33,6 +33,7 @@ import { Button } from '@/components/ui/button'
 import { PageGuideBanner, PageGuideButton, PageGuideModal } from '@/components/PageGuide'
 import { WorkPulseLogo } from '@/components/BrandIcons'
 import { cn, formatDuration } from '@/lib/utils'
+import { isDemoMode } from '@/lib/demoMode'
 
 interface NavItem {
   to: string
@@ -84,7 +85,7 @@ export default function Layout() {
     .filter((g) => g.items.length > 0)
 
   const unreadCount = (data?.notifications ?? []).filter((n) => !n.read).length
-  const demoPersonas = useMemo(() => workpulseEngine.listDemoPersonas(), [data])
+  const demoPersonas = useMemo(() => (isDemoMode ? workpulseEngine.listDemoPersonas() : []), [data])
 
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -358,7 +359,7 @@ export default function Layout() {
               </div>
             )}
 
-            {backendMode === 'local' && member && (
+            {isDemoMode && member && (
               <label className="hidden items-center gap-1.5 text-xs md:flex">
                 <select
                   aria-label="Switch demo persona"

@@ -26,6 +26,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import type { OrgRole } from '@/types'
+import { isDemoMode } from '@/lib/demoMode'
 
 type AdminTab = 'members' | 'invitations' | 'workspaces' | 'settings' | 'audit' | 'integrations'
 
@@ -194,7 +195,10 @@ export default function Admin() {
                       <AvatarChip name={m.full_name} subtitle={m.email} size="sm" />
                     </td>
                     <td className="px-3 py-2.5">
-                      {canManageMembers && m.id !== member.id ? (
+                      {canManageMembers &&
+                      m.id !== member.id &&
+                      m.role !== 'client_guest' &&
+                      (role === 'org_owner' || (m.role !== 'org_owner' && m.role !== 'admin')) ? (
                         <select
                           aria-label={`Role for ${m.full_name}`}
                           value={m.role}
@@ -208,7 +212,10 @@ export default function Admin() {
                           }}
                           className="h-7 rounded border bg-background px-1.5 text-xs"
                         >
-                          {(Object.keys(ROLE_LABELS) as OrgRole[]).map((r) => (
+                          {(Object.keys(ROLE_LABELS) as OrgRole[])
+                            .filter((r) => r !== 'client_guest')
+                            .filter((r) => role === 'org_owner' || (r !== 'org_owner' && r !== 'admin'))
+                            .map((r) => (
                             <option key={r} value={r}>{ROLE_LABELS[r]}</option>
                           ))}
                         </select>
@@ -245,7 +252,7 @@ export default function Admin() {
                       </div>
                     </td>
                     <td className="px-4 py-2.5 text-right">
-                      {canManageMembers && m.id !== member.id && (
+                      {canManageMembers && m.id !== member.id && (role === 'org_owner' || m.role !== 'org_owner') && (
                         <Button
                           size="sm"
                           variant={m.active ? 'outline' : 'default'}
@@ -545,7 +552,7 @@ export default function Admin() {
           </Card>
 
           <Card>
-            <CardHeader className="pb-2"><CardTitle className="text-sm">Workspace Backup &amp; Controlled Failure Harness</CardTitle></CardHeader>
+            <CardHeader className="pb-2"><CardTitle className="text-sm">{isDemoMode ? 'Workspace Backup & Demo Controls' : 'Workspace Backup'}</CardTitle></CardHeader>
             <CardContent className="space-y-3">
               {canManageOrg && (
                 <div className="flex flex-wrap gap-2">
@@ -561,6 +568,7 @@ export default function Admin() {
                   >
                     <Download className="h-3.5 w-3.5" /> Export Org Snapshot JSON
                   </Button>
+                  {isDemoMode && (
                   <Button
                     size="sm"
                     variant="outline"
@@ -574,9 +582,11 @@ export default function Admin() {
                   >
                     <RefreshCw className="h-3.5 w-3.5" /> Reset Demo Seed Data
                   </Button>
+                  )}
                 </div>
               )}
 
+              {isDemoMode && (
               <div className="rounded border border-amber-200 bg-amber-50/60 p-3 space-y-2">
                 <div className="font-semibold text-amber-950">Controlled Save-Failure Verification</div>
                 <p className="text-muted-foreground">
@@ -595,6 +605,7 @@ export default function Admin() {
                   <span>Fail next save operation (one-shot)</span>
                 </label>
               </div>
+              )}
             </CardContent>
           </Card>
         </div>

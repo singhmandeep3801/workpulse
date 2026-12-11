@@ -8,6 +8,7 @@ import { toast } from 'sonner'
 import { useAuth } from '@/context/AuthContext'
 import { ROLE_LABELS } from '@/lib/domain/permissions'
 import { DEMO_PASSWORD } from '@/lib/backend/seedData'
+import { isDemoMode } from '@/lib/demoMode'
 import { AvatarChip, WorkflowPipelineDiagram } from '@/components/VisualPrimitives'
 import { WorkPulseLogo } from '@/components/BrandIcons'
 import { Button } from '@/components/ui/button'
@@ -59,6 +60,7 @@ export default function Login() {
   }
 
   const handleQuickDemo = async (email: string, dest: string) => {
+    if (!isDemoMode) return
     setAuthError('')
     try {
       const ctx = await login(email, DEMO_PASSWORD)
@@ -86,6 +88,7 @@ export default function Login() {
             </div>
           </div>
 
+          {isDemoMode && (
           <WorkflowPipelineDiagram
             intakeCount={3}
             activeProjects={6}
@@ -96,10 +99,12 @@ export default function Login() {
             canFinance={true}
             interactive={false}
           />
+          )}
         </div>
 
         <div className="grid gap-6 lg:grid-cols-12 items-start">
-          {/* Quick Visual Role Picker */}
+          {/* Quick Visual Role Picker (demo mode only: signs in with the shared demo password) */}
+          {isDemoMode && (
           <div className="lg:col-span-7">
             <Card className="shadow-sm">
               <CardHeader className="pb-2">
@@ -122,9 +127,10 @@ export default function Login() {
               </CardContent>
             </Card>
           </div>
+          )}
 
           {/* Standard Sign-In Form */}
-          <div className="lg:col-span-5">
+          <div className={isDemoMode ? 'lg:col-span-5' : 'lg:col-span-6 lg:col-start-4'}>
             <Card className="shadow-sm">
               <CardHeader className="pb-3">
                 <CardTitle className="text-base">Sign in with Email</CardTitle>

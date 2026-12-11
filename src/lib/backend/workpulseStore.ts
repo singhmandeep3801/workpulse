@@ -633,6 +633,32 @@ export class WorkPulseEngine {
     if (target.id === actor.id && patch.active === false) {
       throw new ValidationError('You cannot deactivate your own admin account.')
     }
+    if (target.id === actor.id && patch.role !== undefined && patch.role !== target.role) {
+      throw new PermissionDeniedError('You cannot change your own role. Ask another organization owner.')
+    }
+    if (patch.role !== undefined && !(patch.role in ROLE_LABELS)) {
+      throw new ValidationError('Unknown role.')
+    }
+    const PRIVILEGED: OrgRole[] = ['org_owner', 'admin']
+    const roleChanging = patch.role !== undefined && patch.role !== target.role
+    if (actor.role !== 'org_owner') {
+      if (target.role === 'org_owner') {
+        throw new PermissionDeniedError('Only an organization owner can modify another owner.')
+      }
+      if (roleChanging && (PRIVILEGED.includes(patch.role as OrgRole) || PRIVILEGED.includes(target.role))) {
+        throw new PermissionDeniedError('Only an organization owner can grant or remove Owner or Admin roles.')
+      }
+    }
+    if (roleChanging && (patch.role === 'client_guest' || target.role === 'client_guest')) {
+      throw new ValidationError('Client guest access is tied to a specific client. Revoke this member and send a new invitation instead.')
+    }
+    const losesOwner = target.role === 'org_owner' && ((roleChanging && patch.role !== 'org_owner') || patch.active === false)
+    if (losesOwner) {
+      const otherOwners = this.db.members.filter((m) => m.org_id === target.org_id && m.role === 'org_owner' && m.active && m.id !== target.id)
+      if (otherOwners.length === 0) {
+        throw new ValidationError('An organization must keep at least one active owner.')
+      }
+    }
     const prevRole = target.role
     const prevTeam = target.team_id
     Object.assign(target, patch, { version: target.version + 1 })
@@ -808,6 +834,12 @@ export class WorkPulseEngine {
     const req = this.db.intake_requests.find((r) => r.id === intakeId)
     if (!req) throw new ValidationError('Intake request not found.')
     assertSameOrg(actor, req.org_id)
+    if (req.status === 'converted') {
+      throw new ValidationError('This request has already been converted into a project and can no longer be triaged.')
+    }
+    if (patch.status === 'converted') {
+      throw new ValidationError('Use "Convert to Project" to convert a request; its status cannot be set directly.')
+    }
     Object.assign(req, patch, { version: req.version + 1 })
     this.addAudit(actor, 'intake.triaged', 'intake_request', req.id, `Updated "${req.title}" -> status=${req.status}, priority=${req.priority}`)
     this.persist('intake_triaged')
@@ -825,6 +857,9 @@ export class WorkPulseEngine {
     if (!req) throw new ValidationError('Intake request not found.')
     assertSameOrg(actor, req.org_id)
     if (req.converted_project_id) throw new ValidationError('This intake request was already converted into a project.')
+    if (req.status !== 'approved') {
+      throw new ValidationError(`Only approved requests can be converted (this one is "${req.status}"). Approve it first.`)
+    }
 
     const client = this.db.clients.find((c) => c.id === req.client_id)
     const template = req.template_id ? this.db.templates.find((t) => t.id === req.template_id) : null
@@ -1118,6 +1153,12 @@ export class WorkPulseEngine {
       if (wi.assignee_id && wi.assignee_id !== actor.id) {
         throw new PermissionDeniedError('Workers can only edit work items assigned to themselves.')
       }
+      if (patch.assignee_id !== undefined && patch.assignee_id !== null && patch.assignee_id !== actor.id) {
+        throw new PermissionDeniedError('Workers can only assign work items to themselves.')
+      }
+      if (patch.client_published !== undefined && patch.client_published !== wi.client_published) {
+        throw new PermissionDeniedError('Only project managers and delivery leads can publish work to the client portal.')
+      }
     } else {
       assertPermission(actor, 'work_item.edit_any')
     }
@@ -1375,9 +1416,11 @@ export class WorkPulseEngine {
     this.checkSimulatedFailure()
     assertPermission(actor, 'capacity.edit')
     if (scenarioId) {
+      assertPermission(actor, 'scenario.manage')
       const scn = this.db.scenarios.find((s) => s.id === scenarioId)
       if (!scn) throw new ValidationError('Scenario not found.')
       assertSameOrg(actor, scn.org_id)
+      if (scn.status !== 'draft') throw new ValidationError('Only draft scenarios can be edited.')
       scn.allocations = scn.allocations.filter((a) => a.id !== allocationId)
       scn.version += 1
       this.persist('scenario_alloc_deleted')
@@ -1412,6 +1455,7 @@ export class WorkPulseEngine {
         notes: input.notes?.trim() || 'Cloned from live published plan; edits remain isolated until published.',
       },
       allocations: cloned,
+      base_allocations: structuredClone(cloned),
       project_date_overrides: {},
       publish_history: [],
       version: 1,
@@ -1428,6 +1472,10 @@ export class WorkPulseEngine {
     const scn = this.db.scenarios.find((s) => s.id === scenarioId)
     if (!scn) throw new ValidationError('Scenario not found.')
     assertSameOrg(actor, scn.org_id)
+    if (scn.status !== 'draft') throw new ValidationError('Only draft scenarios can be edited.')
+    const proj = this.db.projects.find((p) => p.id === projectId)
+    if (!proj) throw new ValidationError('Project not found.')
+    assertSameOrg(actor, proj.org_id)
     scn.project_date_overrides[projectId] = { end_date: endDate }
     scn.version += 1
     this.persist('scenario_date_updated')
@@ -1448,15 +1496,71 @@ export class WorkPulseEngine {
     if (scn.status !== 'draft') throw new ValidationError('This scenario has already been published or archived.')
 
     const prevOrgAllocs = this.db.allocations.filter((a) => a.org_id === actor.org_id)
-    const otherOrgAllocs = this.db.allocations.filter((a) => a.org_id !== actor.org_id)
+
+    // Apply only what the draft changed relative to the snapshot it was cloned from.
+    // Live allocations created or edited by others after the draft was taken are preserved,
+    // and a draft edit to a live allocation that has since changed is rejected as a conflict.
+    // Scenarios saved before base snapshots existed fall back to the matching live rows,
+    // which means such drafts can add or modify allocations but never delete live ones.
+    const liveById = new Map(prevOrgAllocs.map((a) => [a.id, a]))
+    const base = scn.base_allocations ?? scn.allocations.map((a) => liveById.get(a.id)).filter((a): a is CapacityAllocation => Boolean(a))
+    const baseById = new Map(base.map((a) => [a.id, a]))
+    const draftById = new Map(scn.allocations.map((a) => [a.id, a]))
+    const sameAlloc = (x: CapacityAllocation, y: CapacityAllocation) =>
+      x.project_id === y.project_id && x.user_id === y.user_id && x.placeholder_role === y.placeholder_role &&
+      x.week_start === y.week_start && x.hours === y.hours && x.allocation_type === y.allocation_type && x.notes === y.notes
+
+    const added: CapacityAllocation[] = []
+    const modified: CapacityAllocation[] = []
+    const removedIds: string[] = []
+    for (const d of scn.allocations) {
+      const b = baseById.get(d.id)
+      if (!b) added.push(d)
+      else if (!sameAlloc(b, d)) modified.push(d)
+    }
+    for (const b of base) {
+      if (!draftById.has(b.id)) removedIds.push(b.id)
+    }
+
+    const conflicts: string[] = []
+    for (const d of modified) {
+      const live = liveById.get(d.id)
+      const b = baseById.get(d.id)!
+      if (!live) conflicts.push(`${d.id} (deleted from the live plan)`)
+      else if (live.version !== b.version) conflicts.push(`${d.id} (edited in the live plan)`)
+    }
+    for (const id of removedIds) {
+      const live = liveById.get(id)
+      if (live && live.version !== baseById.get(id)!.version) conflicts.push(`${id} (edited in the live plan)`)
+    }
+    for (const d of added) {
+      if (liveById.has(d.id)) conflicts.push(`${d.id} (already exists in the live plan)`)
+    }
+    if (conflicts.length > 0) {
+      throw new ConflictError(
+        `The live plan changed after this draft was created, so it cannot be published safely: ${conflicts.slice(0, 5).join(', ')}${conflicts.length > 5 ? ` and ${conflicts.length - 5} more` : ''}. Create a fresh draft from the current plan.`,
+        scn.version,
+        scn.version
+      )
+    }
+
+    const removedSet = new Set(removedIds)
+    const modifiedById = new Map(modified.map((d) => [d.id, d]))
+    const nextOrgAllocs: CapacityAllocation[] = []
+    for (const live of prevOrgAllocs) {
+      if (removedSet.has(live.id)) continue
+      const d = modifiedById.get(live.id)
+      nextOrgAllocs.push(d ? { ...structuredClone(d), version: live.version + 1 } : live)
+    }
+    for (const d of added) nextOrgAllocs.push({ ...structuredClone(d), version: 1 })
 
     const prevHours = prevOrgAllocs.reduce((s, a) => s + a.hours, 0)
-    const nextHours = scn.allocations.reduce((s, a) => s + a.hours, 0)
+    const nextHours = nextOrgAllocs.reduce((s, a) => s + a.hours, 0)
 
     const memberMap = new Map(this.db.members.map((m) => [m.id, m]))
     const costOf = (list: CapacityAllocation[]) =>
       list.reduce((s, a) => s + a.hours * (a.cost_rate_override ?? (a.user_id ? memberMap.get(a.user_id)?.internal_cost_rate ?? 95 : 95)), 0)
-    const costDelta = Math.round(costOf(scn.allocations) - costOf(prevOrgAllocs))
+    const costDelta = Math.round(costOf(nextOrgAllocs) - costOf(prevOrgAllocs))
 
     // Track users whose allocations changed so we notify them
     const prevByUser = new Map<string, string>()
@@ -1464,12 +1568,15 @@ export class WorkPulseEngine {
     for (const a of prevOrgAllocs) {
       if (a.user_id) prevByUser.set(a.user_id, (prevByUser.get(a.user_id) ?? '') + `${a.project_id}:${a.week_start}:${a.hours}|`)
     }
-    for (const a of scn.allocations) {
+    for (const a of nextOrgAllocs) {
       if (a.user_id) nextByUser.set(a.user_id, (nextByUser.get(a.user_id) ?? '') + `${a.project_id}:${a.week_start}:${a.hours}|`)
     }
 
-    // Atomic commit
-    this.db.allocations = [...otherOrgAllocs, ...structuredClone(scn.allocations)]
+    // Commit (all checks above ran before any mutation)
+    this.db.allocations = [
+      ...this.db.allocations.filter((a) => a.org_id !== actor.org_id),
+      ...nextOrgAllocs,
+    ]
     for (const [projId, override] of Object.entries(scn.project_date_overrides)) {
       const proj = this.db.projects.find((p) => p.id === projId && p.org_id === actor.org_id)
       if (proj) {
@@ -1690,6 +1797,9 @@ export class WorkPulseEngine {
     if (ts.status === 'approved') {
       throw new ValidationError(`Your timesheet for week ${ts.week_start} is already approved and locked. Ask a reviewer to reopen it before adding entries.`)
     }
+    if (ts.status === 'submitted') {
+      throw new ValidationError(`Your timesheet for week ${ts.week_start} is submitted for review. Wait until it is returned or approved and reopened before adding entries.`)
+    }
     const bCode = input.billable_code_id ? this.db.billable_codes.find((b) => b.id === input.billable_code_id) : undefined
     const billable = proj.billing_model !== 'non_billable' && (bCode ? bCode.billable : true)
 
@@ -1825,6 +1935,9 @@ export class WorkPulseEngine {
     const ts = this.db.timesheets.find((t) => t.id === timesheetId)
     if (!ts) throw new ValidationError('Timesheet not found.')
     assertSameOrg(actor, ts.org_id)
+    if (ts.user_id === actor.id) {
+      throw new PermissionDeniedError('You cannot review your own timesheet. Another reviewer must approve, return or reopen it.')
+    }
 
     const nextStatus = action === 'approve' ? 'approved' : action === 'return' ? 'returned' : 'reopened'
     assertValidTimesheetTransition(ts.status, nextStatus)

@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
 import { workpulseEngine } from '@/lib/backend/workpulseStore'
 import { activeBackendMode, getSupabaseClient } from '@/lib/supabase'
+import { isDemoMode } from '@/lib/demoMode'
 import type { MemberProfile, Organization, OrgRole, SessionContext } from '@/types'
 
 interface AuthContextValue {
@@ -99,6 +100,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const switchPersona = useCallback((memberId: string) => {
+    if (!isDemoMode) throw new Error('Persona switching is only available in demo mode.')
     const ctx = workpulseEngine.switchSessionMember(memberId)
     setSession(ctx)
   }, [])

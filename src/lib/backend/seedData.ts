@@ -785,6 +785,7 @@ export function createSeedDatabase(anchorDate: Date = new Date()): WorkPulseData
           notes: 'Assumes Elena ramps on Veridian FHIR gateway in 0.5 days; protects Helion fixed-fee cutover date.',
         },
         allocations: draftScenarioAllocations,
+        base_allocations: baseAllocations.filter((a) => a.org_id === ORG_NS).map((a) => ({ ...a })),
         project_date_overrides: {
           [P_HELION]: { end_date: week4Monday }, // Recovers 1 week back to baseline!
         },

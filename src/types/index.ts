@@ -335,6 +335,8 @@ export interface CapacityScenario {
     notes: string
   }
   allocations: CapacityAllocation[]
+  /** Snapshot of the live allocations the draft was cloned from; publish applies only the difference. */
+  base_allocations?: CapacityAllocation[]
   project_date_overrides: Record<string, { end_date: string }>
   publish_history: {
     published_at: string

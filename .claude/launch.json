@@ -6,6 +6,12 @@
       "runtimeExecutable": "npx",
       "runtimeArgs": ["vite", "--host", "127.0.0.1", "--port", "5179", "--strictPort"],
       "port": 5179
+    },
+    {
+      "name": "workpulse-prod-preview",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": ["vite", "preview", "--outDir", "C:/Users/singh/AppData/Local/Temp/claude/s/451181832605/scratchpad/build-prod", "--host", "127.0.0.1", "--port", "5180", "--strictPort"],
+      "port": 5180
     }
   ]
 }

@@ -497,3 +497,22 @@ The permission map is `ROLE_PERMISSIONS` in `src/lib/domain/permissions.ts:101-1
 
 ### P4 — Optional enhancements
 19. Accounting integration (CSV → API), SSO, data-retention jobs that respect `retention_days`, notification email digests, and portfolio-level what-if forecasting.
+
+---
+
+## Update — P0 fixes (branch `p0-security-fixes`)
+
+| P0 item | Status | Where |
+|---|---|---|
+| 1. Git baseline | Done: repository initialised, baseline commit on `main`; `release/` and zips ignored | `.gitignore` |
+| 2. Demo backdoors gated | Done: `VITE_DEMO_MODE` (on for `npm run dev`, off for production builds, never with Supabase). The default production bundle contains no demo code (checked by grepping the build output). | `src/lib/demoMode.ts`, `Login.tsx`, `Layout.tsx`, `Admin.tsx`, `AuthContext.tsx` |
+| 3. Supabase hardening | Done as an additive migration rather than a squash, so databases that already have 001/002 can apply it. | `supabase/migrations/003_security_hardening.sql` |
+| 4. RLS test suite | Done: 10 tests run 001→002→003 in PGlite (in-process Postgres) as real `authenticated` users. Without 003, 9 of 10 fail, confirming C3 and C4 in a real database. | `tests/database.test.ts`, `scripts/run-tests.mjs` |
+| 5. Engine logic fixes | Done, with 5 regression tests (each fails on the original code) | `workpulseStore.ts`, `tests/workpulse.test.ts` |
+
+**Not done in P0 (still open):**
+- The local engine remains bypassable by editing `localStorage` (H-C1). Only moving the data to Supabase (P1) closes this.
+- The app does not call the new RPCs yet.
+- Rate columns are still readable by all internal members in the schema.
+- Invitation tokens are stored in plain text.
+- `003` has not been applied to a hosted Supabase project.

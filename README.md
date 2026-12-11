@@ -16,6 +16,12 @@ WorkPulse connects intake, commitments, capacity & scenario planning, delivery, 
    ```
 3. Open `http://localhost:5173`. Without Supabase credentials, WorkPulse runs on its built-in **Local Persistent Engine** (`localStorage` + `BroadcastChannel` live cross-tab sync) with full RBAC, multi-tenant isolation, optimistic concurrency checks, and two seeded organizations (**Northstar Digital** and **Meridian Advisory**).
 
+### Demo mode
+
+The one-click role logins, header persona switcher, "Reset Demo Seed Data" and the simulated save-failure toggle let anyone act as any seeded user without a password, so they are gated by `VITE_DEMO_MODE` (see `src/lib/demoMode.ts`). They are on for `npm run dev` unless `VITE_DEMO_MODE=false`, off in production builds unless `VITE_DEMO_MODE=true`, and never available in Supabase mode.
+
+> The local engine stores all data in the browser and is a demonstration backend only. Its permission checks run in the user's own browser and can be bypassed by editing `localStorage`; real access control requires the Supabase backend.
+
 ### Seeded Demo Accounts (Password: `password123`)
 
 | Persona | Email | Role | Organization |

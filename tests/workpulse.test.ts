@@ -464,3 +464,103 @@ test('8. Representative data volume benchmark (50 projects, 600 tasks, 800 alloc
   assert.equal(fin.length, 50)
   assert.ok(elapsedMs < 250, `Expected <250ms at commercial load, got ${elapsedMs.toFixed(1)}ms`)
 })
+
+// ==================== P0 regression tests ====================
+
+test('9. Role changes: only owners grant or remove Owner/Admin; owners are protected; guests cannot be re-roled', () => {
+  const engine = makeEngine()
+  const alex = engine.login('alex.owner@northstar.work', DEMO_PASSWORD).member
+  const priya = engine.login('priya.admin@northstar.work', DEMO_PASSWORD).member
+
+  // Admin cannot create owners or admins, and cannot touch the owner
+  assert.throws(() => engine.updateMemberAdmin(priya, 'user-wes-eng', { role: 'org_owner' }), PermissionDeniedError)
+  assert.throws(() => engine.updateMemberAdmin(priya, 'user-wes-eng', { role: 'admin' }), PermissionDeniedError)
+  assert.throws(() => engine.updateMemberAdmin(priya, alex.id, { role: 'worker' }), PermissionDeniedError)
+  assert.throws(() => engine.updateMemberAdmin(priya, alex.id, { active: false }), PermissionDeniedError)
+  // Admin can still make ordinary role changes
+  assert.equal(engine.updateMemberAdmin(priya, 'user-wes-eng', { role: 'project_manager' }).role, 'project_manager')
+
+  // Nobody changes their own role
+  assert.throws(() => engine.updateMemberAdmin(alex, alex.id, { role: 'admin' }), PermissionDeniedError)
+
+  // Owner can grant admin; client guest roles cannot be swapped in place
+  assert.equal(engine.updateMemberAdmin(alex, 'user-jordan-lead', { role: 'admin' }).role, 'admin')
+  assert.throws(() => engine.updateMemberAdmin(alex, 'user-claire-client', { role: 'worker' }), ValidationError)
+  assert.throws(() => engine.updateMemberAdmin(alex, 'user-elena-eng', { role: 'client_guest' }), ValidationError)
+})
+
+test('10. Timesheets: reviewers cannot review their own; submitted weeks accept no new entries', () => {
+  const engine = makeEngine()
+  const maya = engine.login('maya.pm@northstar.work', DEMO_PASSWORD).member
+  const jordan = engine.login('jordan.lead@northstar.work', DEMO_PASSWORD).member
+  const nextMonday = addDaysIso(getMondayOfWeek(new Date('2026-12-09T12:00:00Z')), 7)
+
+  engine.addManualTimeEntry(maya, { project_id: 'proj-helion-grid', task_id: null, billable_code_id: 'bc-std', entry_date: nextMonday, duration_minutes: 90, notes: 'Steering prep' })
+  const ts = engine.submitTimesheet(maya, nextMonday)
+
+  // New entries are rejected while the week is under review
+  assert.throws(
+    () => engine.addManualTimeEntry(maya, { project_id: 'proj-helion-grid', task_id: null, billable_code_id: 'bc-std', entry_date: nextMonday, duration_minutes: 30, notes: 'Late add' }),
+    ValidationError
+  )
+  // Self-review is denied for every action
+  assert.throws(() => engine.reviewTimesheet(maya, ts.id, 'approve', 'ok'), PermissionDeniedError)
+  assert.throws(() => engine.reviewTimesheet(maya, ts.id, 'return', 'fix'), PermissionDeniedError)
+  // A different reviewer can approve
+  assert.equal(engine.reviewTimesheet(jordan, ts.id, 'approve', 'Looks right').status, 'approved')
+})
+
+test('11. Intake: only approved requests convert; status cannot be forced to converted', () => {
+  const engine = makeEngine()
+  const jordan = engine.login('jordan.lead@northstar.work', DEMO_PASSWORD).member
+  assert.throws(() => engine.convertIntakeToProject(jordan, 'inq-3'), ValidationError) // status "new"
+  assert.throws(() => engine.triageIntakeRequest(jordan, 'inq-3', { status: 'converted' }), ValidationError)
+  engine.triageIntakeRequest(jordan, 'inq-3', { status: 'approved' })
+  const res = engine.convertIntakeToProject(jordan, 'inq-3')
+  assert.ok(res.project.id)
+  assert.throws(() => engine.triageIntakeRequest(jordan, 'inq-3', { status: 'new' }), ValidationError)
+})
+
+test('12. Scenario publish applies only the draft changes and keeps later live edits', () => {
+  const engine = makeEngine()
+  const jordan = engine.login('jordan.lead@northstar.work', DEMO_PASSWORD).member
+  const thisMonday = getMondayOfWeek(new Date('2026-12-09T12:00:00Z'))
+
+  const scn = engine.createScenario(jordan, { name: 'Diff publish', description: '' })
+  const draftAl2 = scn.allocations.find((a) => a.id === 'al-2')!
+  engine.upsertAllocation(jordan, { ...draftAl2, user_id: 'user-elena-eng', scenarioId: scn.id })
+
+  // Meanwhile a live allocation is added outside the scenario
+  const liveNew = engine.upsertAllocation(jordan, {
+    project_id: 'proj-apex-checkout', user_id: 'user-marcus-des', placeholder_role: null,
+    week_start: thisMonday, hours: 6, allocation_type: 'soft',
+  })
+
+  engine.publishScenario(jordan, scn.id)
+  const live = engine.getWorkspaceData(jordan).allocations
+  assert.ok(live.some((a) => a.id === liveNew.id), 'Allocation created after the draft must survive publish')
+  assert.equal(live.find((a) => a.id === 'al-2')?.user_id, 'user-elena-eng')
+
+  // Conflict: draft edits an allocation that was changed live after the draft was taken
+  const scn2 = engine.createScenario(jordan, { name: 'Conflict', description: '' })
+  const d4 = scn2.allocations.find((a) => a.id === 'al-4')!
+  engine.upsertAllocation(jordan, { ...d4, hours: d4.hours + 1, scenarioId: scn2.id })
+  const live4 = engine.getWorkspaceData(jordan).allocations.find((a) => a.id === 'al-4')!
+  engine.upsertAllocation(jordan, { ...live4, hours: live4.hours + 2, expectedVersion: live4.version })
+  const hoursBefore = engine.getWorkspaceData(jordan).allocations.find((a) => a.id === 'al-4')!.hours
+  assert.throws(() => engine.publishScenario(jordan, scn2.id), ConflictError)
+  assert.equal(engine.getWorkspaceData(jordan).allocations.find((a) => a.id === 'al-4')!.hours, hoursBefore, 'Failed publish must not change live data')
+  assert.equal(engine.getWorkspaceData(jordan).scenarios.find((s) => s.id === scn2.id)!.status, 'draft')
+
+  // Published scenarios are read-only
+  assert.throws(() => engine.updateScenarioProjectDate(jordan, scn.id, 'proj-helion-grid', thisMonday), ValidationError)
+})
+
+test('13. Workers cannot assign others or publish work items to the client portal', () => {
+  const engine = makeEngine()
+  const wes = engine.login('wes.eng@northstar.work', DEMO_PASSWORD).member
+  const mine = engine.createWorkItem(wes, { project_id: 'proj-helion-grid', title: 'Spike', priority: 'low', estimated_hours: 2 })
+  assert.throws(() => engine.updateWorkItem(wes, mine.id, { assignee_id: 'user-elena-eng' }), PermissionDeniedError)
+  assert.throws(() => engine.updateWorkItem(wes, mine.id, { client_published: true }), PermissionDeniedError)
+  assert.equal(engine.updateWorkItem(wes, mine.id, { status: 'in_progress' }).status, 'in_progress')
+})
