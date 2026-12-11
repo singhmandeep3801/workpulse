@@ -11,7 +11,7 @@ import { PGlite } from '@electric-sql/pglite'
 import { pgcrypto } from '@electric-sql/pglite/contrib/pgcrypto'
 
 const MIGRATIONS = ['001_schema.sql', '002_workpulse_commercial_platform.sql', '003_security_hardening.sql', '004_realtime_sync.sql', '005_finance_confidentiality.sql',
-  '006_integrations_automation_documents.sql', '007_commercial_saas.sql']
+  '006_integrations_automation_documents.sql', '007_commercial_saas.sql', '008_explicit_api_grants.sql']
 
 const SUPABASE_EMULATION = `
   create role anon nologin;
