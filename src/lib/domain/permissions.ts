@@ -237,7 +237,10 @@ export function filterTimeEntriesForActor(actor: MemberProfile, entries: TimeEnt
   const scoped = entries.filter((e) => e.org_id === actor.org_id && visibleProjectIds.has(e.project_id))
   if (actor.role === 'client_guest') {
     // Client guests only see approved billable totals (never raw unapproved or internal entries)
-    return scoped.filter((e) => e.approval_status === 'approved' && e.billable)
+    // and never internal notes, edit history or who worked on what.
+    return scoped
+      .filter((e) => e.approval_status === 'approved' && e.billable)
+      .map((e) => ({ ...e, user_id: '', notes: null, revisions: [], idempotency_key: null, task_id: null, billable_code_id: null }))
   }
   if (actor.role === 'worker') {
     return scoped.filter((e) => e.user_id === actor.id)
